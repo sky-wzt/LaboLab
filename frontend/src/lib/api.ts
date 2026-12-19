@@ -134,13 +134,21 @@ export const api = {
   getOverview: (period = 'week', sportScope = 'cycling') =>
     request<any>(`/api/overview/summary?period=${period}&sport_scope=${sportScope}`),
 
-  listActivities: (params?: { sport_type?: string; search?: string }) => {
+  listActivities: (params?: { sport_type?: string; year?: string; device?: string; search?: string }) => {
     const q = new URLSearchParams()
     if (params?.sport_type) q.set('sport_type', params.sport_type)
+    if (params?.year) q.set('year', params.year)
+    if (params?.device) q.set('device', params.device)
     if (params?.search) q.set('search', params.search)
-    return request<{ activities: ActivitySummary[]; overlap_alerts: any[] }>(
-      `/api/activities?${q.toString()}`
-    )
+    return request<{
+      activities: ActivitySummary[]
+      overlap_alerts: any[]
+      facets?: {
+        years: Array<{ value: string; count: number }>
+        devices: Array<{ value: string; count: number }>
+        sport_types: Array<{ value: string; count: number }>
+      }
+    }>(`/api/activities?${q.toString()}`)
   },
 
   uploadActivities: async (files: File[], forceGcj02?: boolean) => {
@@ -165,8 +173,11 @@ export const api = {
 
   getActivityAnalysis: (id: number) => request<any>(`/api/activities/${id}/analysis`),
 
-  getFitnessSummary: (days = 90, sportScope = 'cycling') =>
-    request<any>(`/api/fitness/summary?days=${days}&sport_scope=${sportScope}`),
+  getFitnessSummary: (days = 90, sportScope = 'cycling', eftpMinDuration?: number) => {
+    const q = new URLSearchParams({ days: String(days), sport_scope: sportScope })
+    if (eftpMinDuration != null) q.set('eftp_min_duration', String(eftpMinDuration))
+    return request<any>(`/api/fitness/summary?${q.toString()}`)
+  },
 
   getFitnessWellness: (days = 90) =>
     request<any>(`/api/fitness/wellness?days=${days}`),

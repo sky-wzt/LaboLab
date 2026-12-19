@@ -83,3 +83,90 @@ export function saveMapPrefs(patch: Partial<MapStylePrefs>): void {
     // ignore
   }
 }
+
+export interface MapViewport {
+  lat: number
+  lng: number
+  zoom: number
+}
+
+export interface GeoPageMemory {
+  tab: 'heatmap' | 'climbs' | 'annual'
+  yearFilter: string
+  routeSort: 'date' | 'distance' | 'elevation'
+  climbSort: string
+  reportYear: number
+  controlsOpen: boolean
+  selectedRouteId: number | null
+  viewport: MapViewport | null
+}
+
+const GEO_MEMORY_KEY = 'labolab_geo_memory_v1'
+
+export function loadGeoMemory(): GeoPageMemory {
+  const defaults: GeoPageMemory = {
+    tab: 'heatmap',
+    yearFilter: 'all',
+    routeSort: 'date',
+    climbSort: 'vam',
+    reportYear: new Date().getFullYear(),
+    controlsOpen: false,
+    selectedRouteId: null,
+    viewport: null,
+  }
+  if (typeof window === 'undefined') return defaults
+  try {
+    const raw = window.localStorage.getItem(GEO_MEMORY_KEY)
+    if (!raw) return defaults
+    const p = JSON.parse(raw) as Partial<GeoPageMemory>
+    let viewport: MapViewport | null = null
+    if (
+      p.viewport &&
+      typeof p.viewport.lat === 'number' &&
+      typeof p.viewport.lng === 'number' &&
+      typeof p.viewport.zoom === 'number' &&
+      Number.isFinite(p.viewport.lat) &&
+      Number.isFinite(p.viewport.lng) &&
+      p.viewport.lat >= -85 &&
+      p.viewport.lat <= 85 &&
+      p.viewport.lng >= -180 &&
+      p.viewport.lng <= 180 &&
+      p.viewport.zoom >= 2 &&
+      p.viewport.zoom <= 19
+    ) {
+      viewport = {
+        lat: Number(p.viewport.lat.toFixed(6)),
+        lng: Number(p.viewport.lng.toFixed(6)),
+        zoom: p.viewport.zoom,
+      }
+    }
+    return {
+      tab: p.tab === 'heatmap' || p.tab === 'climbs' || p.tab === 'annual' ? p.tab : defaults.tab,
+      yearFilter: typeof p.yearFilter === 'string' && p.yearFilter.length > 0 ? p.yearFilter : defaults.yearFilter,
+      routeSort:
+        p.routeSort === 'date' || p.routeSort === 'distance' || p.routeSort === 'elevation'
+          ? p.routeSort
+          : defaults.routeSort,
+      climbSort: typeof p.climbSort === 'string' && p.climbSort.length > 0 ? p.climbSort : defaults.climbSort,
+      reportYear:
+        typeof p.reportYear === 'number' && p.reportYear >= 2000 && p.reportYear <= 2100
+          ? p.reportYear
+          : defaults.reportYear,
+      controlsOpen: typeof p.controlsOpen === 'boolean' ? p.controlsOpen : defaults.controlsOpen,
+      selectedRouteId: typeof p.selectedRouteId === 'number' ? p.selectedRouteId : null,
+      viewport,
+    }
+  } catch {
+    return defaults
+  }
+}
+
+export function saveGeoMemory(patch: Partial<GeoPageMemory>): void {
+  if (typeof window === 'undefined') return
+  try {
+    const current = loadGeoMemory()
+    window.localStorage.setItem(GEO_MEMORY_KEY, JSON.stringify({ ...current, ...patch }))
+  } catch {
+    // ignore
+  }
+}

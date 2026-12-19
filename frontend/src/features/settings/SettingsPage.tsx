@@ -158,7 +158,7 @@ export function SettingsPage() {
   const desktopUpdater = (window as any).labolabDesktop?.updater
   const [upd, setUpd] = useState<any>({
     status: 'idle',
-    currentVersion: '0.1.4',
+    currentVersion: '0.1.5',
     progress: 0,
     message: '',
   })

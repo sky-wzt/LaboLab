@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 from app.deps import get_db
-from app.engine.metrics import MMP_DURATIONS
+from app.engine.metrics import MMP_DURATIONS, estimate_eftp_morton
 
 router = APIRouter(prefix="/api/fitness", tags=["fitness"])
 
@@ -77,6 +77,7 @@ def get_fitness_summary(
     sport_scope: str = Query(default="cycling", pattern="^(cycling|all)$"),
     tau_ctl: int = Query(default=42, ge=14, le=90),
     tau_atl: int = Query(default=7, ge=3, le=21),
+    eftp_min_duration: int | None = Query(default=None, ge=60, le=3600),
 ):
     db = get_db()
     today = date.today()
@@ -131,6 +132,10 @@ def get_fitness_summary(
             WHERE record_status = 'active' AND sport_type = 'cycling' AND mmp_json IS NOT NULL
             """
         ).fetchall()
+
+        min_dur_row = conn.execute(
+            "SELECT setting_value FROM system_settings WHERE setting_key = 'eftp_min_duration_sec'"
+        ).fetchone()
 
     actual_by_day = {r["d"]: float(r["total_tss"] or 0.0) for r in act_rows}
     planned_by_day = {r["d"]: float(r["total_tss"] or 0.0) for r in plan_rows}
@@ -211,12 +216,29 @@ def get_fitness_summary(
     weight_kg = float(profile.get("weight_kg") or 68.0)
     ftp_cfg = float(profile.get("ftp_w") or 250.0)
 
-    # Estimate eFTP from 90d best 20m (0.95) or 5m/12m/15m fallback
+    # Resolve eFTP minimum detection duration (default 180s = 3m, same as Intervals.icu)
+    saved_min_dur = 180
+    if min_dur_row and min_dur_row["setting_value"]:
+        try:
+            saved_min_dur = max(60, min(3600, int(float(min_dur_row["setting_value"]))))
+        except Exception:
+            saved_min_dur = 180
+    effective_min_dur = eftp_min_duration if eftp_min_duration is not None else saved_min_dur
+
+    # Estimate eFTP using Intervals.icu-style multi-duration Morton 3-Parameter CP model
+    has_90d = any(int(k) >= effective_min_dur for k in mmp_90d.keys() if k.isdigit())
+    eftp_detail = estimate_eftp_morton(
+        mmp_90d if has_90d else mmp_all,
+        min_duration_sec=effective_min_dur,
+        ftp_fallback=ftp_cfg,
+        source_window="90d" if has_90d else "all",
+    )
+    eftp = eftp_detail["eftp"]
+
     p20 = mmp_90d.get("1200") or mmp_all.get("1200") or 0.0
     p5 = mmp_90d.get("300") or mmp_all.get("300") or 0.0
     p1 = mmp_90d.get("60") or mmp_all.get("60") or 0.0
     p5s = mmp_90d.get("5") or mmp_all.get("5") or 0.0
-    eftp = round(p20 * 0.95, 1) if p20 > 0 else (round(p5 * 0.85, 1) if p5 > 0 else ftp_cfg)
 
     phenotype = _classify_phenotype(
         p5s / weight_kg if weight_kg > 0 else 0,
@@ -229,6 +251,7 @@ def get_fitness_summary(
     return {
         "current": today_pt,
         "eftp": eftp,
+        "eftp_detail": eftp_detail,
         "ftp_configured": ftp_cfg,
         "weight_kg": weight_kg,
         "pmc_series": pmc_series,
@@ -240,6 +263,7 @@ def get_fitness_summary(
             "d90": mmp_90d,
             "year": mmp_year,
             "all": mmp_all,
+            "model_curve": eftp_detail.get("model_curve") or {},
         },
         "phenotype": phenotype,
     }

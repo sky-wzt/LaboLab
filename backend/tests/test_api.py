@@ -241,3 +241,32 @@ def test_dsl_calendar_copy_and_exporters(client: TestClient):
     assert len(cal["items"]) == 2
     assert cal["items"][1]["planned_tss"] > orig_tss
     assert len(cal["weekly_rollups"]) == 2
+
+
+def test_morton_eftp_min_duration_and_persistence(client: TestClient):
+    from app.engine.metrics import estimate_eftp_morton
+
+    sample_mmp = {
+        "5": 920.0,
+        "60": 480.0,
+        "180": 365.0,
+        "300": 325.0,
+        "600": 285.0,
+        "1200": 260.0,
+        "3600": 210.0,
+    }
+    r_3m = estimate_eftp_morton(sample_mmp, min_duration_sec=180)
+    r_20m = estimate_eftp_morton(sample_mmp, min_duration_sec=1200)
+    assert r_3m["source_duration_sec"] == 180
+    assert r_3m["eftp"] > r_20m["eftp"]
+    assert r_20m["source_duration_sec"] == 1200
+    assert 240.0 <= r_20m["eftp"] <= 255.0
+    assert "300" in r_3m["model_curve"] and r_3m["w_prime_j"] > 0
+
+    # Persist custom min duration in system_settings and verify /api/fitness/summary respects it
+    p = client.patch("/api/settings/system", json={"settings": {"eftp_min_duration_sec": 300}})
+    assert p.status_code == 200
+    s_default = client.get("/api/fitness/summary").json()
+    assert s_default["eftp_detail"]["min_duration_sec"] == 300
+    s_override = client.get("/api/fitness/summary?eftp_min_duration=480").json()
+    assert s_override["eftp_detail"]["min_duration_sec"] == 480

@@ -29,10 +29,15 @@ export function RoutePosterCanvas({ year, routes, totalDistanceKm, totalElevatio
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [mode, setMode] = useState<'matrix' | 'collage'>(() => (localStorage.getItem('labolab_poster_mode') as any) || 'matrix')
   const [paletteId, setPaletteId] = useState(() => localStorage.getItem('labolab_poster_palette') || 'cyan')
-  const [transparentBg, setTransparentBg] = useState(false)
+  const [transparentBg, setTransparentBg] = useState(() => localStorage.getItem('labolab_poster_transparent') === '1')
   const [watermarkText, setWatermarkText] = useState(`${year} Cycling · ${Math.round(totalDistanceKm)} km · ${Math.round(totalElevationM)} m`)
-  const [watermarkSize, setWatermarkSize] = useState(34)
-  const [watermarkPos, setWatermarkPos] = useState<'bottom' | 'top'>('bottom')
+  const [watermarkSize, setWatermarkSize] = useState(() => {
+    const saved = Number(localStorage.getItem('labolab_poster_wm_size'))
+    return Number.isFinite(saved) && saved >= 16 && saved <= 72 ? saved : 34
+  })
+  const [watermarkPos, setWatermarkPos] = useState<'bottom' | 'top'>(() =>
+    localStorage.getItem('labolab_poster_wm_pos') === 'top' ? 'top' : 'bottom'
+  )
 
   useEffect(() => {
     setWatermarkText(`${year} Cycling · ${Math.round(totalDistanceKm)} km · ${Math.round(totalElevationM)} m`)
@@ -41,7 +46,10 @@ export function RoutePosterCanvas({ year, routes, totalDistanceKm, totalElevatio
   useEffect(() => {
     localStorage.setItem('labolab_poster_mode', mode)
     localStorage.setItem('labolab_poster_palette', paletteId)
-  }, [mode, paletteId])
+    localStorage.setItem('labolab_poster_transparent', transparentBg ? '1' : '0')
+    localStorage.setItem('labolab_poster_wm_size', String(watermarkSize))
+    localStorage.setItem('labolab_poster_wm_pos', watermarkPos)
+  }, [mode, paletteId, transparentBg, watermarkSize, watermarkPos])
 
   const palette = PALETTES.find((p) => p.id === paletteId) || PALETTES[0]
 

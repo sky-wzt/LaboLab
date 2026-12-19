@@ -94,8 +94,10 @@ async def upload_activities(
 def list_activities(
     sport_type: str | None = None,
     activity_type: str | None = None,
+    year: str | None = None,
+    device: str | None = None,
     search: str | None = None,
-    limit: int = Query(default=200, le=1000),
+    limit: int = Query(default=1000, le=5000),
 ):
     db = get_db()
     clauses = ["a.record_status = 'active'"]
@@ -106,6 +108,12 @@ def list_activities(
     if activity_type and activity_type != "all":
         clauses.append("a.activity_type = ?")
         params.append(activity_type)
+    if year and year != "all":
+        clauses.append("substr(a.start_time, 1, 4) = ?")
+        params.append(year)
+    if device and device != "all":
+        clauses.append("COALESCE(NULLIF(TRIM(a.device_name), ''), 'Unknown') = ?")
+        params.append(device)
     if search:
         clauses.append("(a.title LIKE ? OR a.device_name LIKE ?)")
         params.extend([f"%{search}%", f"%{search}%"])
@@ -123,6 +131,33 @@ def list_activities(
     params.append(limit)
     with db.connect() as conn:
         rows = conn.execute(sql, params).fetchall()
+        year_rows = conn.execute(
+            """
+            SELECT substr(start_time, 1, 4) AS y, COUNT(*) AS cnt
+            FROM activities
+            WHERE record_status = 'active' AND start_time IS NOT NULL AND length(start_time) >= 4
+            GROUP BY y
+            ORDER BY y DESC
+            """
+        ).fetchall()
+        device_rows = conn.execute(
+            """
+            SELECT COALESCE(NULLIF(TRIM(device_name), ''), 'Unknown') AS dev, COUNT(*) AS cnt
+            FROM activities
+            WHERE record_status = 'active'
+            GROUP BY dev
+            ORDER BY cnt DESC, dev ASC
+            """
+        ).fetchall()
+        sport_rows = conn.execute(
+            """
+            SELECT COALESCE(NULLIF(TRIM(sport_type), ''), 'other') AS st, COUNT(*) AS cnt
+            FROM activities
+            WHERE record_status = 'active'
+            GROUP BY st
+            ORDER BY cnt DESC, st ASC
+            """
+        ).fetchall()
 
     items = []
     for r in rows:
@@ -133,7 +168,15 @@ def list_activities(
         items.append(d)
 
     win = int(db.get_setting("merge_window_minutes", "10") or "10")
-    return {"activities": items, "overlap_alerts": _detect_overlaps(items, win)}
+    return {
+        "activities": items,
+        "overlap_alerts": _detect_overlaps(items, win),
+        "facets": {
+            "years": [{"value": r["y"], "count": r["cnt"]} for r in year_rows if r["y"]],
+            "devices": [{"value": r["dev"], "count": r["cnt"]} for r in device_rows],
+            "sport_types": [{"value": r["st"], "count": r["cnt"]} for r in sport_rows],
+        },
+    }
 
 
 @router.get("/{activity_id}")

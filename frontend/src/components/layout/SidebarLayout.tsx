@@ -84,7 +84,7 @@ export function SidebarLayout() {
           />
           <div>
             <div className="text-sm font-semibold tracking-tight text-white">Labolab</div>
-            <div className="text-[10px] font-mono text-slate-400">v0.1.4 · Local Lab</div>
+            <div className="text-[10px] font-mono text-slate-400">v0.1.5 · Local Lab</div>
           </div>
         </div>
 

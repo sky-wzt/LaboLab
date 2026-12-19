@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Upload, ArrowRight, Flame, Mountain, Clock, Route, Calendar, Trophy, RefreshCw, HeartPulse } from 'lucide-react'
@@ -7,13 +7,40 @@ import { formatDuration } from '@/lib/format'
 import { WorkoutChartSvg } from '@/components/WorkoutChartSvg'
 import { EChartBox } from '@/components/EChartBox'
 
+const OVERVIEW_PREFS_KEY = 'labolab_overview_prefs_v1'
+type OverviewPeriod = 'week' | 'month' | 'year' | 'all'
+type OverviewSportScope = 'cycling' | 'all'
+
+function loadOverviewPrefs(): { period: OverviewPeriod; sportScope: OverviewSportScope } {
+  try {
+    const raw = localStorage.getItem(OVERVIEW_PREFS_KEY)
+    if (!raw) return { period: 'week', sportScope: 'cycling' }
+    const p = JSON.parse(raw)
+    const period: OverviewPeriod =
+      p.period === 'week' || p.period === 'month' || p.period === 'year' || p.period === 'all' ? p.period : 'week'
+    const sportScope: OverviewSportScope = p.sportScope === 'all' ? 'all' : 'cycling'
+    return { period, sportScope }
+  } catch {
+    return { period: 'week', sportScope: 'cycling' }
+  }
+}
+
 export function OverviewPage() {
-  const [period, setPeriod] = useState<'week' | 'month' | 'year' | 'all'>('week')
-  const [sportScope, setSportScope] = useState<'cycling' | 'all'>('cycling')
+  const initPrefs = useMemo(() => loadOverviewPrefs(), [])
+  const [period, setPeriod] = useState<OverviewPeriod>(initPrefs.period)
+  const [sportScope, setSportScope] = useState<OverviewSportScope>(initPrefs.sportScope)
   const [uploadMsg, setUploadMsg] = useState<string | null>(null)
   const [syncMsg, setSyncMsg] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const qc = useQueryClient()
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(OVERVIEW_PREFS_KEY, JSON.stringify({ period, sportScope }))
+    } catch {
+      // ignore
+    }
+  }, [period, sportScope])
 
   const { data, isLoading } = useQuery({
     queryKey: ['overview', period, sportScope],

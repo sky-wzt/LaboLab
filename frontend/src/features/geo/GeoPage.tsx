@@ -26,10 +26,13 @@ import { EChartBox } from '@/components/EChartBox'
 import { RoutePosterCanvas } from './RoutePosterCanvas'
 import { CompositeRouteMap, SCHEME_PRIMARY_HEX, type CompositeRouteItem } from './CompositeRouteMap'
 import {
+  loadGeoMemory,
   loadMapPrefs,
+  saveGeoMemory,
   saveMapPrefs,
   type HeatmapSchemeId,
   type MapStyleId,
+  type MapViewport,
   type RenderMode,
 } from './mapPrefs'
 
@@ -111,14 +114,15 @@ function MiniRouteSvg({ points, active }: { points: Array<[number, number]>; act
 
 export function GeoPage() {
   const qc = useQueryClient()
-  const [tab, setTab] = useState<'heatmap' | 'climbs' | 'annual'>('heatmap')
-  const [yearFilter, setYearFilter] = useState('all')
-  const [selectedRouteId, setSelectedRouteId] = useState<number | null>(null)
+  const initGeoMem = useMemo(() => loadGeoMemory(), [])
+  const [tab, setTab] = useState<'heatmap' | 'climbs' | 'annual'>(initGeoMem.tab)
+  const [yearFilter, setYearFilter] = useState(initGeoMem.yearFilter)
+  const [selectedRouteId, setSelectedRouteId] = useState<number | null>(initGeoMem.selectedRouteId)
   const [hoveredRouteId, setHoveredRouteId] = useState<number | null>(null)
   const [routeSearch, setRouteSearch] = useState('')
-  const [routeSort, setRouteSort] = useState<'date' | 'distance' | 'elevation'>('date')
-  const [climbSort, setClimbSort] = useState('vam')
-  const [reportYear, setReportYear] = useState(new Date().getFullYear())
+  const [routeSort, setRouteSort] = useState<'date' | 'distance' | 'elevation'>(initGeoMem.routeSort)
+  const [climbSort, setClimbSort] = useState(initGeoMem.climbSort)
+  const [reportYear, setReportYear] = useState(initGeoMem.reportYear)
 
   // Persistent City-Map & Strava Heatmap prefs
   const initPrefs = useMemo(() => loadMapPrefs(), [])
@@ -128,7 +132,7 @@ export function GeoPage() {
   const [heatScheme, setHeatScheme] = useState<HeatmapSchemeId>(initPrefs.heatScheme)
   const [heatIntensity, setHeatIntensity] = useState<number>(initPrefs.heatIntensity)
   const [lineOpacity, setLineOpacity] = useState<number>(initPrefs.lineOpacity)
-  const [controlsOpen, setControlsOpen] = useState(false)
+  const [controlsOpen, setControlsOpen] = useState(initGeoMem.controlsOpen)
   const [resetSig, setResetSig] = useState(0)
   const [zoomInSig, setZoomInSig] = useState(0)
   const [zoomOutSig, setZoomOutSig] = useState(0)
@@ -149,6 +153,22 @@ export function GeoPage() {
   useEffect(() => {
     saveMapPrefs({ mapStyle, showLabels, renderMode, heatScheme, heatIntensity, lineOpacity })
   }, [mapStyle, showLabels, renderMode, heatScheme, heatIntensity, lineOpacity])
+
+  useEffect(() => {
+    saveGeoMemory({
+      tab,
+      yearFilter,
+      routeSort,
+      climbSort,
+      reportYear,
+      controlsOpen,
+      selectedRouteId,
+    })
+  }, [tab, yearFilter, routeSort, climbSort, reportYear, controlsOpen, selectedRouteId])
+
+  const handleViewportChange = (view: MapViewport) => {
+    saveGeoMemory({ viewport: view })
+  }
 
   const { data: geoData } = useQuery({
     queryKey: ['geo-routes', yearFilter],
@@ -286,6 +306,8 @@ export function GeoPage() {
                 resetViewSignal={resetSig}
                 zoomInSignal={zoomInSig}
                 zoomOutSignal={zoomOutSig}
+                initialView={initGeoMem.viewport}
+                onViewportChange={handleViewportChange}
                 hideDefaultZoom
                 fullHeight
               />

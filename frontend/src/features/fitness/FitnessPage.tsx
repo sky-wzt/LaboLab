@@ -1,10 +1,19 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type * as echarts from 'echarts'
-import { Activity, HeartPulse, Zap } from 'lucide-react'
+import { Activity, HeartPulse, SlidersHorizontal, Zap } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
 import { EChartBox } from '@/components/EChartBox'
+
+const EFTP_MIN_DUR_PRESETS = [
+  { sec: 180, label: '3m' },
+  { sec: 300, label: '5m' },
+  { sec: 480, label: '8m' },
+  { sec: 600, label: '10m' },
+  { sec: 900, label: '15m' },
+  { sec: 1200, label: '20m' },
+]
 
 const DUR_LABELS: Record<number, string> = {
   1: '1s',
@@ -33,6 +42,9 @@ export function FitnessPage() {
   const [sportScope, setSportScope] = useState<'cycling' | 'all'>('cycling')
   const [zoneMode, setZoneMode] = useState<'minutes' | 'pcts'>('minutes')
   const [mmpUnit, setMmpUnit] = useState<'w' | 'wkg'>('w')
+  const [eftpMinDur, setEftpMinDur] = useState<number | undefined>(undefined)
+  const [showEftpPopover, setShowEftpPopover] = useState(false)
+  const [customMinDurInput, setCustomMinDurInput] = useState('')
 
   // HRV chart layer toggles (ported from garmin-icu-dashboard)
   const [hrvLayers, setHrvLayers] = useState({
@@ -46,9 +58,18 @@ export function FitnessPage() {
   const [showBbValleyLine, setShowBbValleyLine] = useState(true)
 
   const { data: fit } = useQuery({
-    queryKey: ['fitness-summary', days, sportScope],
-    queryFn: () => api.getFitnessSummary(days, sportScope),
+    queryKey: ['fitness-summary', days, sportScope, eftpMinDur ?? 'saved'],
+    queryFn: () => api.getFitnessSummary(days, sportScope, eftpMinDur),
   })
+
+  const effectiveEftpMinDur: number = eftpMinDur ?? fit?.eftp_detail?.min_duration_sec ?? 180
+
+  const applyEftpMinDuration = (sec: number) => {
+    const clamped = Math.max(60, Math.min(3600, Math.round(sec)))
+    setEftpMinDur(clamped)
+    setShowEftpPopover(false)
+    api.patchSystemSettings({ eftp_min_duration_sec: clamped }).catch(() => {})
+  }
 
   const { data: well } = useQuery({
     queryKey: ['fitness-wellness', days],
@@ -180,6 +201,9 @@ export function FitnessPage() {
         { name: '近 90 天', type: 'line', smooth: 0.25, showSymbol: false, lineStyle: { width: 2, color: '#10b981' }, data: durs.map((d) => conv(m.d90?.[String(d)])) },
         { name: '本年度', type: 'line', smooth: 0.25, showSymbol: false, lineStyle: { width: 1.5, type: 'dashed', color: '#f59e0b' }, data: durs.map((d) => conv(m.year?.[String(d)])) },
         { name: '历史全周期', type: 'line', smooth: 0.25, showSymbol: false, lineStyle: { width: 1.4, type: 'dotted', color: '#94a3b8' }, data: durs.map((d) => conv(m.all?.[String(d)])) },
+        ...(m.model_curve && Object.keys(m.model_curve).length > 0
+          ? [{ name: 'Morton CP 模型', type: 'line' as const, smooth: 0.3, showSymbol: false, lineStyle: { width: 1.8, type: 'dashed' as const, color: '#c084fc' }, data: durs.map((d) => conv(m.model_curve?.[String(d)])) }]
+          : []),
       ],
     }
   }, [fit, mmpUnit])
@@ -417,9 +441,94 @@ export function FitnessPage() {
               <div className="font-sans text-[11px] text-slate-400">TSB 竞技状态</div>
               <div className="mt-1 text-2xl font-semibold text-emerald-300">{fit?.current?.tsb ?? 0}</div>
             </div>
-            <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-3.5">
-              <div className="font-sans text-[11px] text-slate-400">估算 eFTP</div>
-              <div className="mt-1 text-2xl font-semibold text-amber-300">{fit?.eftp ?? '--'}W</div>
+            <div className="relative rounded-xl border border-slate-800/80 bg-[#0f131b] p-3.5">
+              <div className="flex items-center justify-between gap-1">
+                <div className="font-sans text-[11px] text-slate-400">估算 eFTP (CP)</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomMinDurInput(String(effectiveEftpMinDur))
+                    setShowEftpPopover((v) => !v)
+                  }}
+                  title="设置多时长 CP 模型最低检测时长"
+                  className="inline-flex items-center gap-1 rounded border border-slate-700/80 bg-slate-900/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 transition hover:border-amber-400/50 hover:text-amber-300"
+                >
+                  <SlidersHorizontal className="h-2.5 w-2.5" />
+                  ≥{DUR_LABELS[effectiveEftpMinDur] || `${effectiveEftpMinDur}s`}
+                </button>
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="text-2xl font-semibold text-amber-300">{fit?.eftp ?? '--'}W</span>
+                {fit?.eftp && fit?.weight_kg ? (
+                  <span className="text-[11px] text-slate-400">
+                    {(fit.eftp / fit.weight_kg).toFixed(2)} W/kg
+                  </span>
+                ) : null}
+              </div>
+              <div className="mt-0.5 truncate font-sans text-[10px] text-slate-500">
+                {fit?.eftp_detail?.source_duration_sec
+                  ? `源自 ${DUR_LABELS[fit.eftp_detail.source_duration_sec] || `${fit.eftp_detail.source_duration_sec}s`} (${fit.eftp_detail.source_power_w}W) · W' ${((fit.eftp_detail.w_prime_j || 0) / 1000).toFixed(1)}kJ`
+                  : 'Morton 3-P CP 模型'}
+              </div>
+
+              {showEftpPopover && (
+                <div className="absolute right-0 top-10 z-30 w-60 rounded-xl border border-slate-700 bg-[#0b0f17] p-3 font-sans shadow-2xl">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-white">eFTP 最低检测时长</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowEftpPopover(false)}
+                      className="text-[10px] text-slate-500 hover:text-slate-300"
+                    >
+                      关闭
+                    </button>
+                  </div>
+                  <p className="mb-2 text-[10px] leading-relaxed text-slate-400">
+                    Morton CP 模型仅采纳不短于该时长的全力输出（默认 3m，与 Intervals.icu 一致）。
+                  </p>
+                  <div className="mb-2 grid grid-cols-3 gap-1">
+                    {EFTP_MIN_DUR_PRESETS.map((p) => (
+                      <button
+                        key={p.sec}
+                        type="button"
+                        onClick={() => applyEftpMinDuration(p.sec)}
+                        className={`rounded-md py-1 font-mono text-[11px] transition ${
+                          effectiveEftpMinDur === p.sec
+                            ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                            : 'bg-slate-800/70 text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      const val = Number(customMinDurInput)
+                      if (!Number.isNaN(val) && val >= 60) applyEftpMinDuration(val)
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <input
+                      type="number"
+                      min={60}
+                      max={3600}
+                      step={30}
+                      value={customMinDurInput}
+                      onChange={(e) => setCustomMinDurInput(e.target.value)}
+                      placeholder="自定义秒数 (60-3600)"
+                      className="w-full rounded-md border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-white outline-none focus:border-amber-400/60"
+                    />
+                    <button
+                      type="submit"
+                      className="shrink-0 rounded-md bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/30"
+                    >
+                      应用
+                    </button>
+                  </form>
+                </div>
+              )}
             </div>
             <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-3.5">
               <div className="font-sans text-[11px] text-slate-400">车手类型</div>

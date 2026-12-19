@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import type { HeatmapSchemeId, MapStyleId, RenderMode } from './mapPrefs'
+import type { HeatmapSchemeId, MapStyleId, MapViewport, RenderMode } from './mapPrefs'
 
 export interface CompositeRouteItem {
   id: number
@@ -34,6 +34,8 @@ interface CompositeRouteMapProps {
   compact?: boolean
   fullHeight?: boolean
   height?: number
+  initialView?: MapViewport | null
+  onViewportChange?: (view: MapViewport) => void
 }
 
 const PI = Math.PI
@@ -290,6 +292,8 @@ export function CompositeRouteMap({
   compact = false,
   fullHeight = false,
   height = 580,
+  initialView = null,
+  onViewportChange,
 }: CompositeRouteMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
@@ -300,6 +304,11 @@ export function CompositeRouteMap({
   const canvasRendererRef = useRef<L.Canvas | null>(null)
   const heatCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const hasFittedRef = useRef(false)
+  const initialViewRef = useRef<MapViewport | null>(initialView)
+  const onViewportChangeRef = useRef(onViewportChange)
+  onViewportChangeRef.current = onViewportChange
+  const prevSelectedIdRef = useRef<number | null>(selectedId)
+  const skipFirstFlyRef = useRef<boolean>(Boolean(initialView && selectedId !== null))
 
   // Convert normalized WGS-84 routes to GCJ-02 for Gaode basemaps (exact road alignment)
   const alignedRoutes = useMemo(() => {
@@ -456,13 +465,17 @@ export function CompositeRouteMap({
     const canvasRenderer = L.canvas({ padding: 0.5 })
     canvasRendererRef.current = canvasRenderer
 
+    const saved = initialViewRef.current
     const map = L.map(containerRef.current, {
-      center: [22.62, 114.32],
-      zoom: 11,
+      center: saved ? [saved.lat, saved.lng] : [22.62, 114.32],
+      zoom: saved ? saved.zoom : 11,
       zoomControl: !hideDefaultZoom,
       preferCanvas: true,
       attributionControl: false,
     })
+    if (saved) {
+      hasFittedRef.current = true
+    }
 
     tileGroupRef.current = L.layerGroup().addTo(map)
     const heatCanvas = L.DomUtil.create('canvas', 'leaflet-zoom-hide strava-heatmap-canvas') as HTMLCanvasElement
@@ -477,11 +490,28 @@ export function CompositeRouteMap({
     highlightGroupRef.current = L.layerGroup().addTo(map)
     mapRef.current = map
 
+    let saveTimer: number | null = null
+    const persistViewport = () => {
+      if (!onViewportChangeRef.current) return
+      if (saveTimer !== null) window.clearTimeout(saveTimer)
+      saveTimer = window.setTimeout(() => {
+        const c = map.getCenter()
+        onViewportChangeRef.current?.({
+          lat: Number(c.lat.toFixed(6)),
+          lng: Number(c.lng.toFixed(6)),
+          zoom: map.getZoom(),
+        })
+      }, 220)
+    }
+
     const redraw = () => drawHeatmapCanvas.current()
     map.on('moveend zoomend resize viewreset', redraw)
+    map.on('moveend zoomend', persistViewport)
 
     return () => {
+      if (saveTimer !== null) window.clearTimeout(saveTimer)
       map.off('moveend zoomend resize viewreset', redraw)
+      map.off('moveend zoomend', persistViewport)
       heatCanvas.remove()
       map.remove()
       mapRef.current = null
@@ -620,7 +650,10 @@ export function CompositeRouteMap({
     const hl = highlightGroupRef.current
     if (!map || !hl) return
     hl.clearLayers()
-    if (selectedId === null) return
+    if (selectedId === null) {
+      prevSelectedIdRef.current = null
+      return
+    }
 
     const target = alignedRoutes.find((r) => r.id === selectedId)
     if (!target || target.points.length < 2) return
@@ -705,7 +738,12 @@ export function CompositeRouteMap({
       interactive: false,
     }).addTo(hl)
 
-    map.flyToBounds(core.getBounds(), { padding: [64, 64], maxZoom: 14, duration: 0.6 })
+    if (skipFirstFlyRef.current) {
+      skipFirstFlyRef.current = false
+    } else if (prevSelectedIdRef.current !== selectedId) {
+      map.flyToBounds(core.getBounds(), { padding: [64, 64], maxZoom: 14, duration: 0.6 })
+    }
+    prevSelectedIdRef.current = selectedId
   }, [selectedId, alignedRoutes, mapStyle])
 
   useEffect(() => {

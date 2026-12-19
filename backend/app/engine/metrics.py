@@ -18,6 +18,141 @@ import pandas as pd
 MMP_DURATIONS = [1, 5, 10, 15, 30, 60, 120, 180, 300, 480, 600, 900, 1200, 1800, 2700, 3600, 5400, 7200]
 
 
+def estimate_eftp_morton(
+    mmp: dict[str, float],
+    min_duration_sec: int = 180,
+    ftp_fallback: float = 250.0,
+    source_window: str = "90d",
+) -> dict[str, Any]:
+    """Intervals.icu-inspired multi-duration Morton 3-Parameter CP / eFTP estimator.
+
+    Uses the Morton 3-parameter hyperbolic model:
+        P(t) = CP + W' / (t + k),  where k = W' / (Pmax - CP)
+
+    To avoid low-intensity endurance rides dragging down least-squares fits, we:
+    1. Evaluate every measured MMP point with duration t >= min_duration_sec (and <= 3600s)
+       using the calibrated Morton single-effort inverse factor:
+           P(t) / eFTP = 1 + tau_w / (t + k_ref)
+       with tau_w = 64s, k_ref = 15s (matches classic 20m * 0.95, 8m * 0.89, 5m * 0.83, 3m * 0.75).
+       For t >= 3600s, measured 1h power is also accepted directly as an eFTP floor.
+    2. Select the maximum implied eFTP across all eligible durations (envelope principle,
+       same as Intervals.icu eFTP detection) and record which duration/power triggered it.
+    3. Estimate rider-specific W' (J) and Pmax (W) from short-to-medium maximal points
+       (1s-300s) above the estimated CP so the full Morton 3-parameter model curve can be
+       plotted alongside the measured MMP curve.
+    """
+    min_d = max(60, min(3600, int(min_duration_sec)))
+    # Parse numeric (duration_sec, watts) pairs
+    pts: list[tuple[int, float]] = []
+    for k_str, val in (mmp or {}).items():
+        try:
+            d = int(k_str)
+            w = float(val)
+            if d > 0 and w > 0:
+                pts.append((d, w))
+        except Exception:
+            continue
+    pts.sort(key=lambda x: x[0])
+
+    # Eligible points for eFTP detection: t >= min_d and t <= 3600 (or longest available if all > 3600)
+    eligible = [(d, w) for d, w in pts if min_d <= d <= 3600]
+    if not eligible:
+        # Fallback to any point >= min_d (e.g. 5400s/7200s) or longest point >= 60s
+        eligible = [(d, w) for d, w in pts if d >= min_d] or [(d, w) for d, w in pts if d >= 60]
+
+    tau_w = 64.0
+    k_ref = 15.0
+
+    if not eligible:
+        eftp_val = round(float(ftp_fallback), 1)
+        return {
+            "eftp": eftp_val,
+            "cp": eftp_val,
+            "w_prime_j": 18000.0,
+            "pmax": round(eftp_val * 3.5, 1),
+            "min_duration_sec": min_d,
+            "source_duration_sec": None,
+            "source_power_w": None,
+            "source_window": "fallback",
+            "candidates": [],
+            "model_curve": {},
+        }
+
+    candidates: list[dict[str, Any]] = []
+    best_eftp = 0.0
+    best_dur = eligible[0][0]
+    best_pow = eligible[0][1]
+
+    for d, w in eligible:
+        factor = 1.0 + tau_w / (float(d) + k_ref)
+        implied = w / factor
+        if d >= 3600:
+            # Sustained >= 1h effort is a direct physiological floor for FTP
+            implied = max(implied, w)
+        implied_r = round(implied, 1)
+        candidates.append({"duration_sec": d, "power_w": round(w, 1), "implied_eftp": implied_r})
+        if implied > best_eftp:
+            best_eftp = implied
+            best_dur = d
+            best_pow = w
+
+    cp = round(best_eftp, 1)
+
+    # Estimate Pmax from 1s / 5s peak (fallback to 3.5 * CP)
+    p1 = next((w for d, w in pts if d == 1), 0.0)
+    p5 = next((w for d, w in pts if d == 5), 0.0)
+    pmax = max(p1, p5 * 1.12, cp * 2.2)
+    pmax = round(pmax, 1)
+
+    # Estimate W' from short-to-medium maximal points (30s..300s) using Morton 3-P upper envelope:
+    # P(t) = CP + W' / (t + W' / (Pmax - CP))  =>  W' = (P(t) - CP) * t / (1 - (P(t) - CP) / (Pmax - CP))
+    w_prime_estimates: list[float] = []
+    denom_pmax = max(50.0, pmax - cp)
+    for d, w in pts:
+        if 30 <= d <= 300 and w > cp + 5.0:
+            dp = w - cp
+            ratio = dp / denom_pmax
+            if ratio < 0.88:
+                wp = (dp * float(d)) / (1.0 - ratio)
+                if 6000.0 <= wp <= 45000.0:
+                    w_prime_estimates.append(wp)
+
+    if w_prime_estimates:
+        # Use 80th percentile / max-leaning envelope so sub-maximal points don't collapse W'
+        w_prime_estimates.sort()
+        idx = min(len(w_prime_estimates) - 1, int(len(w_prime_estimates) * 0.8))
+        w_prime_j = round(w_prime_estimates[idx], 0)
+    else:
+        w_prime_j = round(max(10000.0, min(32000.0, cp * tau_w)), 0)
+
+    k_morton = w_prime_j / max(50.0, pmax - cp)
+
+    # Generate Morton 3-parameter theoretical curve across standard MMP durations
+    model_curve: dict[str, float] = {}
+    for d in MMP_DURATIONS:
+        # Slight aerobic drift attenuation beyond 60m (>3600s) for realistic long-duration curve
+        if d <= 3600:
+            p_pred = cp + w_prime_j / (float(d) + k_morton)
+        else:
+            hours = float(d) / 3600.0
+            drift = max(0.78, 1.0 - 0.06 * math.log(hours))
+            p_pred = (cp + w_prime_j / (float(d) + k_morton)) * drift
+        model_curve[str(d)] = round(p_pred, 1)
+
+    return {
+        "eftp": cp,
+        "cp": cp,
+        "w_prime_j": w_prime_j,
+        "pmax": pmax,
+        "min_duration_sec": min_d,
+        "source_duration_sec": best_dur,
+        "source_power_w": round(best_pow, 1),
+        "source_window": source_window,
+        "candidates": candidates,
+        "model_curve": model_curve,
+    }
+
+
 def compute_np(power_1hz: np.ndarray) -> float | None:
     valid = power_1hz[~np.isnan(power_1hz)]
     if len(valid) < 30:
