@@ -344,6 +344,25 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ oldest, newest }),
     }),
+  saveIgpsportCreds: (body: {
+    region: 'cn' | 'en'
+    auth_mode: 'password' | 'token'
+    username?: string
+    password?: string
+    bearer_token?: string
+  }) =>
+    request<any>('/api/integrations/igpsport', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  testIgpsport: () => request<any>('/api/integrations/igpsport/test', { method: 'POST' }),
+  syncIgpsport: (oldest?: string, newest?: string) =>
+    request<any>('/api/integrations/igpsport/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ oldest, newest }),
+    }),
   editIcuActivity: (
     id: number,
     body: { name?: string; feel?: number; rpe?: number; description?: string }

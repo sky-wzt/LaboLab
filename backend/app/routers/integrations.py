@@ -11,8 +11,10 @@ from app.engine.integrations import (
     save_credentials,
     sync_icu_activities,
     sync_icu_calendar,
+    sync_igpsport_activities,
     test_garmin_connection,
     test_icu_connection,
+    test_igpsport_connection,
     update_icu_activity_remote,
 )
 
@@ -27,6 +29,14 @@ class GarminCredsInput(BaseModel):
 class IcuCredsInput(BaseModel):
     athlete_id: str = "0"
     api_key: str
+
+
+class IgpsportCredsInput(BaseModel):
+    region: str = "cn"  # 'cn' | 'en'
+    auth_mode: str = "password"  # 'password' | 'token'
+    username: str = ""
+    password: str = ""
+    bearer_token: str = ""
 
 
 class DateRangeSyncRequest(BaseModel):
@@ -120,6 +130,39 @@ def api_sync_icu_activities(payload: DateRangeSyncRequest):
 def api_sync_icu_calendar(payload: DateRangeSyncRequest):
     try:
         return sync_icu_calendar(get_db(), oldest=payload.oldest, newest=payload.newest)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.put("/igpsport")
+def api_save_igpsport(payload: IgpsportCredsInput):
+    db = get_db()
+    existing = load_credentials(db, "igpsport") or {}
+    password = payload.password if payload.password else existing.get("password", "")
+    token = payload.bearer_token.strip() or existing.get("bearer_token", "")
+    save_credentials(
+        db,
+        "igpsport",
+        {
+            "region": payload.region,
+            "auth_mode": payload.auth_mode,
+            "username": payload.username.strip() or existing.get("username", ""),
+            "password": password,
+            "bearer_token": token,
+        },
+    )
+    return {"status": "saved", "provider": "igpsport", "region": payload.region, "auth_mode": payload.auth_mode, "encrypted": "AES-256-GCM"}
+
+
+@router.post("/igpsport/test")
+def api_test_igpsport():
+    return test_igpsport_connection(get_db())
+
+
+@router.post("/igpsport/sync")
+def api_sync_igpsport(payload: DateRangeSyncRequest):
+    try:
+        return sync_igpsport_activities(get_db(), oldest=payload.oldest, newest=payload.newest)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

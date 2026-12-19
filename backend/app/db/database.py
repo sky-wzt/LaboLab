@@ -314,6 +314,8 @@ class Database:
                 conn.execute("ALTER TABLE activities ADD COLUMN external_garmin_id TEXT")
             if "external_icu_id" not in cols:
                 conn.execute("ALTER TABLE activities ADD COLUMN external_icu_id TEXT")
+            if "external_igp_id" not in cols:
+                conn.execute("ALTER TABLE activities ADD COLUMN external_igp_id TEXT")
             # Idempotent v0.2.0 column migrations on daily_wellness
             wcols = {r["name"] for r in conn.execute("PRAGMA table_info(daily_wellness)").fetchall()}
             for col_name, col_def in [

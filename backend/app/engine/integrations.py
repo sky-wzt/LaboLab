@@ -90,6 +90,7 @@ def _update_sync_state(db: Database, provider: str, status: str, error: str | No
 def get_integration_status(db: Database) -> dict[str, Any]:
     g = load_credentials(db, "garmin") or {}
     i = load_credentials(db, "icu") or {}
+    igp = load_credentials(db, "igpsport") or {}
     with db.connect() as conn:
         states = {
             r["provider"]: dict(r)
@@ -105,6 +106,13 @@ def get_integration_status(db: Database) -> dict[str, Any]:
             "configured": bool(i.get("api_key")),
             "athlete_id": i.get("athlete_id", ""),
             "sync_state": states.get("icu"),
+        },
+        "igpsport": {
+            "configured": bool(igp.get("bearer_token") or (igp.get("username") and igp.get("password"))),
+            "region": igp.get("region", "cn"),
+            "auth_mode": igp.get("auth_mode", "password"),
+            "username": igp.get("username", ""),
+            "sync_state": states.get("igpsport"),
         },
     }
 
@@ -647,6 +655,256 @@ def update_icu_activity_remote(
     return {"status": "synced", "icu_activity_id": icu_id}
 
 
+# ---------------- iGPSPORT (迹驰) Sync Client ----------------
+
+IGP_BASE_MAP = {
+    "cn": "https://prod.zh.igpsport.com/service",
+    "en": "https://prod.en.igpsport.com/service",
+}
+
+
+class IgpsportClient:
+    """iGPSPORT Web Gateway Client supporting both Account/Password login and manual Bearer Token."""
+
+    def __init__(self, db: Database, creds: dict[str, Any]) -> None:
+        self.db = db
+        self.creds = dict(creds)
+        self.region = str(creds.get("region") or "cn")
+        self.base_url = IGP_BASE_MAP.get(self.region, IGP_BASE_MAP["cn"])
+        self.auth_mode = str(creds.get("auth_mode") or "password")
+
+    def _clean_token(self, raw: str) -> str:
+        t = (raw or "").strip()
+        if t.lower().startswith("bearer "):
+            t = t[7:].strip()
+        return t
+
+    def get_bearer_token(self, force_refresh: bool = False) -> str:
+        manual = self._clean_token(str(self.creds.get("bearer_token") or ""))
+        if self.auth_mode == "token":
+            if not manual:
+                raise ValueError("未配置 iGPSPORT Bearer Token")
+            return manual
+
+        cached = self._clean_token(str(self.creds.get("cached_token") or ""))
+        expires_at = float(self.creds.get("cached_token_expires_at") or 0)
+        if not force_refresh and cached and expires_at > time.time() + 120:
+            return cached
+
+        username = str(self.creds.get("username") or "").strip()
+        password = str(self.creds.get("password") or "")
+        if not username or not password:
+            if manual:
+                return manual
+            raise ValueError("未配置 iGPSPORT 账号或密码")
+
+        login_url = f"{self.base_url}/auth/account/login"
+        with httpx.Client(timeout=20.0) as client:
+            r = client.post(
+                login_url,
+                json={"username": username, "password": password, "appId": "igpsport-web"},
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/plain, */*",
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Labolab/0.1",
+                },
+            )
+            if r.status_code >= 400:
+                raise RuntimeError(f"iGPSPORT 登录失败 (HTTP {r.status_code}): {r.text[:200]}")
+            payload = r.json()
+            code = payload.get("code")
+            if code not in (0, 200, None):
+                raise RuntimeError(f"iGPSPORT 登录拒绝 (code={code}): {payload.get('message') or payload.get('msg') or '请尝试改用网页 Bearer Token'}")
+            data = payload.get("data") or payload
+            tok = self._clean_token(
+                str(data.get("access_token") or data.get("accessToken") or data.get("token") or "")
+            )
+            if not tok:
+                raise RuntimeError("iGPSPORT 登录响应中未找到有效 Token，建议切换为网页 Bearer Token 模式")
+
+            self.creds["cached_token"] = tok
+            self.creds["cached_token_expires_at"] = time.time() + float(data.get("expires_in") or 86400)
+            save_credentials(self.db, "igpsport", self.creds)
+            return tok
+
+    def _headers(self, token: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json, text/plain, */*",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Labolab/0.1",
+        }
+
+    def query_activities(
+        self,
+        page_no: int = 1,
+        page_size: int = 20,
+        begin_time: str | None = None,
+        end_time: str | None = None,
+    ) -> dict[str, Any]:
+        token = self.get_bearer_token()
+        params: dict[str, Any] = {
+            "pageNo": page_no,
+            "pageSize": page_size,
+            "reqType": 0,
+            "sort": 1,
+        }
+        if begin_time:
+            params["beginTime"] = begin_time
+        if end_time:
+            params["endTime"] = end_time
+
+        url = f"{self.base_url}/web-gateway/web-analyze/activity/queryMyActivity"
+        with httpx.Client(timeout=25.0) as client:
+            r = client.get(url, params=params, headers=self._headers(token))
+            if r.status_code == 401 and self.auth_mode == "password":
+                token = self.get_bearer_token(force_refresh=True)
+                r = client.get(url, params=params, headers=self._headers(token))
+            if r.status_code >= 400:
+                raise RuntimeError(f"iGPSPORT 活动查询失败 (HTTP {r.status_code}): {r.text[:180]}")
+            payload = r.json()
+            if payload.get("code") not in (0, 200, None):
+                raise RuntimeError(f"iGPSPORT 返回异常 (code={payload.get('code')}): {payload.get('message') or payload.get('msg')}")
+            return payload.get("data") or {}
+
+    def get_download_url(self, ride_id: str, token: str) -> str | None:
+        url = f"{self.base_url}/web-gateway/web-analyze/activity/getDownloadUrl/{ride_id}"
+        with httpx.Client(timeout=20.0) as client:
+            r = client.get(url, headers=self._headers(token))
+            if r.status_code >= 400:
+                return None
+            payload = r.json()
+            if payload.get("code") not in (0, 200, None):
+                return None
+            data = payload.get("data")
+            if isinstance(data, str) and data.startswith("http"):
+                return data
+            if isinstance(data, dict):
+                return data.get("url") or data.get("downloadUrl") or data.get("fitUrl")
+            return None
+
+
+def test_igpsport_connection(db: Database) -> dict[str, Any]:
+    creds = load_credentials(db, "igpsport")
+    if not creds:
+        return {"ok": False, "message": "未配置 iGPSPORT 凭证"}
+    try:
+        client = IgpsportClient(db, creds)
+        data = client.query_activities(page_no=1, page_size=5)
+        rows = data.get("rows") or data.get("records") or []
+        total = data.get("total") or data.get("totalRows") or len(rows)
+        return {
+            "ok": True,
+            "region": client.region,
+            "total_activities": total,
+            "message": f"iGPSPORT ({client.region.upper()}) 连接成功，云端共发现 {total} 条骑行活动",
+        }
+    except Exception as exc:
+        return {"ok": False, "message": str(exc)}
+
+
+def sync_igpsport_activities(
+    db: Database,
+    oldest: str | None = None,
+    newest: str | None = None,
+    max_count: int = 500,
+) -> dict[str, Any]:
+    creds = load_credentials(db, "igpsport") or {}
+    igp = IgpsportClient(db, creds)
+    token = igp.get_bearer_token()
+
+    today = date.today()
+    begin_s = oldest or "2018-01-01"
+    end_s = newest or today.isoformat()
+
+    ingested = 0
+    duplicates = 0
+    skipped = 0
+    total_remote = 0
+    errors: list[str] = []
+
+    with tempfile.TemporaryDirectory() as tmpdir, httpx.Client(timeout=45.0, follow_redirects=True) as dl_client:
+        page_no = 1
+        processed = 0
+        while processed < max_count:
+            data = igp.query_activities(page_no=page_no, page_size=20, begin_time=begin_s, end_time=end_s)
+            rows = data.get("rows") or data.get("records") or []
+            if page_no == 1:
+                total_remote = int(data.get("total") or data.get("totalRows") or len(rows))
+            if not rows:
+                break
+
+            for row in rows:
+                if processed >= max_count:
+                    break
+                processed += 1
+                ride_id = str(row.get("rideId") or row.get("RideId") or row.get("id") or "")
+                if not ride_id:
+                    continue
+
+                with db.connect() as conn:
+                    already = conn.execute(
+                        "SELECT id FROM activities WHERE external_igp_id = ? AND record_status = 'active'",
+                        (ride_id,),
+                    ).fetchone()
+                if already:
+                    duplicates += 1
+                    continue
+
+                fit_url = igp.get_download_url(ride_id, token)
+                if not fit_url:
+                    skipped += 1
+                    continue
+
+                try:
+                    fr = dl_client.get(fit_url, headers={"User-Agent": "Mozilla/5.0 Labolab/0.1"})
+                    if fr.status_code >= 400 or not fr.content:
+                        skipped += 1
+                        continue
+                    raw_bytes = fr.content
+                    if raw_bytes[:2] == b"\x1f\x8b":
+                        try:
+                            raw_bytes = gzip.decompress(raw_bytes)
+                        except Exception:
+                            pass
+                    safe_name = f"igp_{ride_id}.fit"
+                    tmp_path = Path(tmpdir) / safe_name
+                    tmp_path.write_bytes(raw_bytes)
+                    # Native iGPSPORT .fit uses standard WGS-84 directly (no reverse offset needed!)
+                    res = ingest_file(db, tmp_path, original_filename=safe_name, coord_mode="wgs84")
+                    title = row.get("title") or row.get("Title")
+                    if res["status"] == "ingested":
+                        ingested += 1
+                        with db.connect() as conn:
+                            conn.execute(
+                                "UPDATE activities SET title = COALESCE(?, title), external_igp_id = ? WHERE id = ?",
+                                (title, ride_id, res["activity_id"]),
+                            )
+                    elif res["status"] == "duplicate":
+                        duplicates += 1
+                        if res.get("activity_id"):
+                            with db.connect() as conn:
+                                conn.execute(
+                                    "UPDATE activities SET external_igp_id = COALESCE(external_igp_id, ?) WHERE id = ?",
+                                    (ride_id, res["activity_id"]),
+                                )
+                    else:
+                        skipped += 1
+                except Exception as exc:
+                    errors.append(f"igp:{ride_id}: {exc}")
+
+            if len(rows) < 20:
+                break
+            page_no += 1
+
+    return {
+        "total_remote": total_remote,
+        "ingested": ingested,
+        "duplicates": duplicates,
+        "skipped": skipped,
+        "errors": errors[:10],
+    }
+
+
 def run_unified_sync(
     db: Database,
     activity_days: int = 3650,
@@ -661,6 +919,7 @@ def run_unified_sync(
     report: dict[str, Any] = {
         "icu_activities": None,
         "icu_calendar": None,
+        "igpsport_activities": None,
         "wellness_days_synced": 0,
         "errors": [],
     }
@@ -746,5 +1005,17 @@ def run_unified_sync(
         except Exception as exc:
             report["errors"].append(f"Garmin: {exc}")
             _update_sync_state(db, "garmin", "error", str(exc))
+
+    # 3. iGPSPORT (Direct native .fit download, SHA-256 deduplicated against ICU/Garmin)
+    igp_creds = load_credentials(db, "igpsport")
+    if igp_creds and (igp_creds.get("bearer_token") or (igp_creds.get("username") and igp_creds.get("password"))):
+        try:
+            report["igpsport_activities"] = sync_igpsport_activities(
+                db, oldest=oldest_act, newest=newest_s
+            )
+            _update_sync_state(db, "igpsport", "healthy", None)
+        except Exception as exc:
+            report["errors"].append(f"iGPSPORT: {exc}")
+            _update_sync_state(db, "igpsport", "error", str(exc))
 
     return report

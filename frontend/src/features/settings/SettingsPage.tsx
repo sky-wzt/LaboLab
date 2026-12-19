@@ -14,6 +14,11 @@ export function SettingsPage() {
   const [garminKey, setGarminKey] = useState('')
   const [icuAthleteId, setIcuAthleteId] = useState('')
   const [icuKey, setIcuKey] = useState('')
+  const [igpRegion, setIgpRegion] = useState<'cn' | 'en'>('cn')
+  const [igpAuthMode, setIgpAuthMode] = useState<'password' | 'token'>('password')
+  const [igpUsername, setIgpUsername] = useState('')
+  const [igpPassword, setIgpPassword] = useState('')
+  const [igpToken, setIgpToken] = useState('')
   const [cloudMsg, setCloudMsg] = useState<string | null>(null)
   const [cloudErr, setCloudErr] = useState<string | null>(null)
 
@@ -21,6 +26,9 @@ export function SettingsPage() {
     if (intStatus) {
       setGarminRegion(intStatus.garmin?.region === 'global' ? 'global' : 'cn')
       setIcuAthleteId(intStatus.icu?.athlete_id || '')
+      setIgpRegion(intStatus.igpsport?.region === 'en' ? 'en' : 'cn')
+      setIgpAuthMode(intStatus.igpsport?.auth_mode === 'token' ? 'token' : 'password')
+      setIgpUsername(intStatus.igpsport?.username || '')
     }
   }, [intStatus])
 
@@ -64,19 +72,69 @@ export function SettingsPage() {
     onError: (e: any) => setCloudErr(e.message),
   })
 
+  const saveIgpMut = useMutation({
+    mutationFn: () =>
+      api.saveIgpsportCreds({
+        region: igpRegion,
+        auth_mode: igpAuthMode,
+        username: igpUsername,
+        password: igpPassword,
+        bearer_token: igpToken,
+      }),
+    onSuccess: () => {
+      setIgpPassword('')
+      setIgpToken('')
+      setCloudErr(null)
+      setCloudMsg('iGPSPORT（迹驰）凭证已使用 AES-256-GCM 加密保存')
+      qc.invalidateQueries({ queryKey: ['integrations-status'] })
+    },
+    onError: (e: any) => setCloudErr(e.message),
+  })
+
+  const testIgpMut = useMutation({
+    mutationFn: api.testIgpsport,
+    onSuccess: (r) => {
+      if (r.ok) {
+        setCloudErr(null)
+        setCloudMsg(r.message)
+      } else {
+        setCloudErr(r.message || 'iGPSPORT 连接失败')
+      }
+    },
+    onError: (e: any) => setCloudErr(e.message),
+  })
+
+  const syncIgpMut = useMutation({
+    mutationFn: () => api.syncIgpsport('2018-01-01'),
+    onSuccess: (r) => {
+      setCloudErr(r.errors?.length ? r.errors.join(' | ') : null)
+      setCloudMsg(
+        `iGPSPORT 同步完成：云端 ${r.total_remote ?? 0} 条，新增 ${r.ingested ?? 0} 条，去重跳过 ${r.duplicates ?? 0} 条`
+      )
+      qc.invalidateQueries({ queryKey: ['integrations-status'] })
+      qc.invalidateQueries({ queryKey: ['overview'] })
+      qc.invalidateQueries({ queryKey: ['activities'] })
+      qc.invalidateQueries({ queryKey: ['geo-routes'] })
+    },
+    onError: (e: any) => setCloudErr(e.message),
+  })
+
   const syncAllMut = useMutation({
     mutationFn: (days: number) => api.syncAll(days, days >= 365 ? 365 : Math.max(days, 90)),
     onSuccess: (r) => {
       setCloudErr(r.errors?.length ? r.errors.join(' | ') : null)
       const act = r.icu_activities
+      const igp = r.igpsport_activities
       const cal = r.icu_calendar
+      const igpPart = igp ? `，iGPSPORT 新增 ${igp.ingested ?? 0}（去重 ${igp.duplicates ?? 0}）` : ''
       setCloudMsg(
-        `同步完成：新增活动 ${act?.ingested ?? 0}（去重 ${act?.duplicates ?? 0}），新增日历 ${cal?.imported ?? 0}，恢复数据 ${r.wellness_days_synced ?? 0} 天`
+        `同步完成：ICU 新增活动 ${act?.ingested ?? 0}（去重 ${act?.duplicates ?? 0}）${igpPart}，新增日历 ${cal?.imported ?? 0}，恢复数据 ${r.wellness_days_synced ?? 0} 天`
       )
       qc.invalidateQueries({ queryKey: ['integrations-status'] })
       qc.invalidateQueries({ queryKey: ['overview'] })
       qc.invalidateQueries({ queryKey: ['activities'] })
       qc.invalidateQueries({ queryKey: ['calendar'] })
+      qc.invalidateQueries({ queryKey: ['geo-routes'] })
     },
     onError: (e: any) => setCloudErr(e.message),
   })
@@ -100,7 +158,7 @@ export function SettingsPage() {
   const desktopUpdater = (window as any).labolabDesktop?.updater
   const [upd, setUpd] = useState<any>({
     status: 'idle',
-    currentVersion: '0.2.0',
+    currentVersion: '0.1.1',
     progress: 0,
     message: '',
   })
@@ -179,7 +237,7 @@ export function SettingsPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
             <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            Garmin × Intervals.icu 云端同步（本地 AES-256-GCM 加密保险箱）
+            Garmin × Intervals.icu × iGPSPORT 云端同步（本地 AES-256-GCM 加密保险箱）
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -304,6 +362,113 @@ export function SettingsPage() {
                 className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-cyan-300 hover:border-cyan-400"
               >
                 {testIcuMut.isPending ? '测试中...' : '测试连接'}
+              </button>
+            </div>
+          </div>
+
+          {/* iGPSPORT (迹驰) Card */}
+          <div className="rounded-xl border border-slate-800 bg-[#141923] p-4 space-y-3 md:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-white">iGPSPORT（迹驰）原生 .fit 直连同步</span>
+                <span className="rounded bg-cyan-500/10 px-1.5 py-0.5 text-[10px] text-cyan-300">
+                  原汁原味 WGS-84 · 零偏移 · SHA-256 自动去重
+                </span>
+              </div>
+              <span
+                className={`rounded px-2 py-0.5 text-[10px] font-mono ${
+                  intStatus?.igpsport?.configured
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-slate-800 text-slate-400'
+                }`}
+              >
+                {intStatus?.igpsport?.configured ? '已配置' : '未配置'}
+              </span>
+            </div>
+
+            <div className="grid gap-2 text-xs sm:grid-cols-12">
+              <label className="sm:col-span-3 text-[11px] text-slate-400">
+                服务器区域
+                <select
+                  value={igpRegion}
+                  onChange={(e) => setIgpRegion(e.target.value as 'cn' | 'en')}
+                  className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 text-xs text-white"
+                >
+                  <option value="cn">中国大陆 (zh.igpsport.com)</option>
+                  <option value="en">国际区 (en.igpsport.com)</option>
+                </select>
+              </label>
+
+              <label className="sm:col-span-3 text-[11px] text-slate-400">
+                认证方式
+                <select
+                  value={igpAuthMode}
+                  onChange={(e) => setIgpAuthMode(e.target.value as 'password' | 'token')}
+                  className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 text-xs text-white"
+                >
+                  <option value="password">账号密码直连</option>
+                  <option value="token">网页 Bearer Token</option>
+                </select>
+              </label>
+
+              {igpAuthMode === 'password' ? (
+                <>
+                  <label className="sm:col-span-3 text-[11px] text-slate-400">
+                    手机号 / 邮箱
+                    <input
+                      type="text"
+                      placeholder="迹驰 App 登录账号"
+                      value={igpUsername}
+                      onChange={(e) => setIgpUsername(e.target.value)}
+                      className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                    />
+                  </label>
+                  <label className="sm:col-span-3 text-[11px] text-slate-400">
+                    登录密码
+                    <input
+                      type="password"
+                      placeholder={intStatus?.igpsport?.configured ? '已加密保存（留空不变）' : '输入登录密码'}
+                      value={igpPassword}
+                      onChange={(e) => setIgpPassword(e.target.value)}
+                      className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                    />
+                  </label>
+                </>
+              ) : (
+                <label className="sm:col-span-6 text-[11px] text-slate-400">
+                  Bearer Token（登录 app.zh.igpsport.com → F12 网络请求复制 Authorization）
+                  <input
+                    type="password"
+                    placeholder={intStatus?.igpsport?.configured ? '已加密保存（留空不变）' : '粘贴 Bearer JWT Token'}
+                    value={igpToken}
+                    onChange={(e) => setIgpToken(e.target.value)}
+                    className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                  />
+                </label>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => saveIgpMut.mutate()}
+                className="rounded-md bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700"
+              >
+                加密保存
+              </button>
+              <button
+                disabled={testIgpMut.isPending}
+                onClick={() => testIgpMut.mutate()}
+                className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-cyan-300 hover:border-cyan-400"
+              >
+                {testIgpMut.isPending ? '测试中...' : '测试连接'}
+              </button>
+              <button
+                disabled={syncIgpMut.isPending}
+                onClick={() => syncIgpMut.mutate()}
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3 w-3 ${syncIgpMut.isPending ? 'animate-spin' : ''}`} />
+                {syncIgpMut.isPending ? '同步中...' : '立即同步 iGPSPORT 全历史'}
               </button>
             </div>
           </div>
