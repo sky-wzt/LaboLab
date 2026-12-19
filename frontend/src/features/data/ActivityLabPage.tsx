@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import * as echarts from 'echarts'
-import maplibregl from 'maplibre-gl'
-import 'maplibre-gl/dist/maplibre-gl.css'
 import { ArrowLeft, Compass, Mountain, SlidersHorizontal, Pencil, Zap, Award } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatClock, formatDuration } from '@/lib/format'
 import { EChartBox } from '@/components/EChartBox'
+import { CompositeRouteMap, type CompositeRouteItem } from '@/features/geo/CompositeRouteMap'
+import type { MapStyleId } from '@/features/geo/mapPrefs'
 
 const DUR_LABELS: Record<number, string> = {
   1: '1s',
@@ -51,11 +51,11 @@ export function ActivityLabPage() {
   const [editOpen, setEditOpen] = useState(false)
   const [editForm, setEditForm] = useState({ name: '', feel: '', rpe: '', description: '' })
   const [editMsg, setEditMsg] = useState<string | null>(null)
+  const [singleMapStyle, setSingleMapStyle] = useState<MapStyleId>('city-black-gold')
+  const [singleMapLabels, setSingleMapLabels] = useState(true)
 
   const chartElRef = useRef<HTMLDivElement>(null)
   const chartInstRef = useRef<echarts.ECharts | null>(null)
-  const mapElRef = useRef<HTMLDivElement>(null)
-  const mapInstRef = useRef<maplibregl.Map | null>(null)
 
   const { data: detail, isLoading } = useQuery({
     queryKey: ['activity', actId],
@@ -332,51 +332,21 @@ export function ActivityLabPage() {
     return () => window.removeEventListener('resize', onResize)
   }, [streamData, lanes, xAxisMode, sliceRange])
 
-  // Render MapLibre GL route map
-  useEffect(() => {
-    if (!mapElRef.current || !detail?.simplified_polyline?.length) return
-    const coords = detail.simplified_polyline
-    if (mapInstRef.current) {
-      mapInstRef.current.remove()
-      mapInstRef.current = null
-    }
-    const map = new maplibregl.Map({
-      container: mapElRef.current,
-      style: {
-        version: 8,
-        sources: {
-          osm: {
-            type: 'raster',
-            tiles: ['https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png'],
-            tileSize: 256,
-          },
-        },
-        layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
+  // Build single-ride route item for Gaode City-Map CompositeRouteMap
+  const singleRouteItems = useMemo<CompositeRouteItem[]>(() => {
+    if (!detail?.simplified_polyline?.length) return []
+    return [
+      {
+        id: detail.id,
+        title: detail.title,
+        date: String(detail.start_time || '').slice(0, 10),
+        distance_m: detail.distance_m || 0,
+        elevation_gain_m: detail.elevation_gain_m || 0,
+        coord_mode: detail.coord_mode || (detail.coord_corrected ? 'gcj02_to_wgs84' : 'wgs84'),
+        points: detail.simplified_polyline.map(([lng, lat]) => [lat, lng] as [number, number]),
       },
-      center: coords[0],
-      zoom: 12,
-    })
-    map.on('load', () => {
-      map.addSource('route', {
-        type: 'geojson',
-        data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } },
-      })
-      map.addLayer({
-        id: 'route-line',
-        type: 'line',
-        source: 'route',
-        paint: { 'line-color': '#22d3ee', 'line-width': 3.5, 'line-opacity': 0.9 },
-      })
-      const bounds = new maplibregl.LngLatBounds()
-      coords.forEach((c) => bounds.extend(c as [number, number]))
-      map.fitBounds(bounds, { padding: 28, duration: 0 })
-    })
-    mapInstRef.current = map
-    return () => {
-      map.remove()
-      mapInstRef.current = null
-    }
-  }, [detail?.simplified_polyline, detail?.coord_mode, detail?.coord_corrected])
+    ]
+  }, [detail])
 
   // Activity MMP vs Historical Best Option
   const mmpOption = useMemo<echarts.EChartsOption>(() => {
@@ -830,9 +800,49 @@ export function ActivityLabPage() {
       {/* Bottom Row: Route Map + Auto-Detected Climbs */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-7">
-          <div className="mb-2 text-xs font-semibold text-white">轨迹地图 (WGS-84)</div>
-          {detail.simplified_polyline?.length ? (
-            <div ref={mapElRef} className="h-64 w-full overflow-hidden rounded-lg" />
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-white">高德城市肌理轨迹地图</span>
+            <div className="flex items-center gap-1 text-[10px]">
+              {(
+                [
+                  { id: 'city-black-gold', label: '黑金' },
+                  { id: 'city-nordic', label: '简约灰' },
+                  { id: 'gaode-sat', label: '卫星' },
+                ] as const
+              ).map((s) => (
+                <button
+                  key={s.id}
+                  onClick={() => setSingleMapStyle(s.id)}
+                  className={`rounded px-2 py-0.5 ${
+                    singleMapStyle === s.id ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:bg-slate-800'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+              <button
+                onClick={() => setSingleMapLabels((v) => !v)}
+                className={`rounded px-2 py-0.5 ${
+                  singleMapLabels ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:bg-slate-800'
+                }`}
+              >
+                {singleMapLabels ? '含标注' : '无字'}
+              </button>
+            </div>
+          </div>
+          {singleRouteItems.length ? (
+            <div className="overflow-hidden rounded-lg border border-slate-800/70">
+              <CompositeRouteMap
+                routes={singleRouteItems}
+                mapStyle={singleMapStyle}
+                showLabels={singleMapLabels}
+                renderMode="lines"
+                selectedId={detail.id}
+                fitAllRoutes
+                compact
+                height={272}
+              />
+            </div>
           ) : (
             <div className="flex h-64 items-center justify-center rounded-lg bg-[#141923] text-xs text-slate-500">
               无 GPS 轨迹（室内骑行台记录）
