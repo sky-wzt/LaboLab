@@ -425,7 +425,7 @@ export function ActivityLabPage() {
   const prList: string[] = analysis?.power_curve?.pr_durations || []
 
   return (
-    <div className="mx-auto max-w-[1520px] space-y-4 p-5">
+    <div className="w-full space-y-4 p-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">

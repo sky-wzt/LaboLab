@@ -73,16 +73,13 @@ export function OverviewPage() {
     comp && comp.planned_tss > 0 ? Math.min(130, Math.round((comp.actual_tss / comp.planned_tss) * 100)) : 0
 
   return (
-    <div className="mx-auto max-w-[1440px] space-y-5 p-6">
-      {/* Header */}
+    <div className="w-full space-y-5 p-6">
+      {/* Top Metrics Strip & Period Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-white">Overview 总览驾驶舱</h1>
-          <p className="mt-0.5 text-xs text-slate-400">
-            FTP <span className="font-mono text-cyan-300">{profile?.ftp_w ?? '--'}W</span> · 功体比{' '}
-            <span className="font-mono text-emerald-300">{profile?.w_per_kg ?? '--'} W/kg</span> · LTHR{' '}
-            <span className="font-mono text-rose-300">{profile?.lthr ?? '--'} bpm</span>
-          </p>
+        <div className="text-xs text-slate-400">
+          FTP <span className="font-mono text-cyan-300">{profile?.ftp_w ?? '--'}W</span> · 功体比{' '}
+          <span className="font-mono text-emerald-300">{profile?.w_per_kg ?? '--'} W/kg</span> · LTHR{' '}
+          <span className="font-mono text-rose-300">{profile?.lthr ?? '--'} bpm</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">

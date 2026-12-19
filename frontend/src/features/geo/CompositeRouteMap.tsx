@@ -155,45 +155,45 @@ const HEATMAP_STOPS_DARK: Record<HeatmapSchemeId, ColorStop[]> = {
 
 const HEATMAP_STOPS_LIGHT: Record<HeatmapSchemeId, ColorStop[]> = {
   moss: [
-    [0.0, 146, 196, 77],
-    [0.35, 90, 150, 16],
-    [0.72, 63, 108, 8],
-    [1.0, 34, 62, 4],
+    [0.0, 62, 128, 18],
+    [0.35, 42, 102, 10],
+    [0.72, 26, 74, 6],
+    [1.0, 14, 46, 4],
   ],
   hot: [
-    [0.0, 251, 146, 60],
-    [0.32, 249, 115, 22],
-    [0.65, 234, 58, 0],
-    [0.9, 154, 24, 0],
-    [1.0, 88, 12, 0],
+    [0.0, 234, 88, 12],
+    [0.32, 220, 38, 38],
+    [0.65, 185, 28, 28],
+    [0.9, 127, 29, 29],
+    [1.0, 69, 10, 10],
   ],
   gold: [
-    [0.0, 196, 154, 102],
-    [0.38, 158, 108, 48],
-    [0.72, 114, 72, 24],
-    [1.0, 66, 40, 12],
+    [0.0, 161, 98, 7],
+    [0.38, 133, 77, 14],
+    [0.72, 92, 52, 12],
+    [1.0, 56, 30, 8],
   ],
   blue: [
-    [0.0, 56, 189, 248],
-    [0.4, 2, 132, 199],
+    [0.0, 2, 132, 199],
+    [0.4, 3, 105, 161],
     [0.75, 29, 78, 216],
     [1.0, 15, 23, 66],
   ],
   purple: [
-    [0.0, 236, 72, 153],
-    [0.4, 190, 24, 93],
-    [0.75, 126, 34, 206],
+    [0.0, 192, 38, 211],
+    [0.4, 147, 51, 234],
+    [0.75, 107, 33, 168],
     [1.0, 59, 7, 100],
   ],
   orange: [
-    [0.0, 255, 138, 76],
-    [0.45, 252, 76, 2],
-    [0.85, 184, 42, 0],
-    [1.0, 118, 20, 0],
+    [0.0, 234, 88, 12],
+    [0.45, 194, 65, 12],
+    [0.85, 154, 52, 18],
+    [1.0, 96, 26, 8],
   ],
   gray: [
-    [0.0, 100, 116, 139],
-    [0.4, 51, 65, 85],
+    [0.0, 51, 65, 85],
+    [0.4, 30, 41, 59],
     [0.78, 15, 23, 42],
     [1.0, 2, 6, 23],
   ],
@@ -202,6 +202,7 @@ const HEATMAP_STOPS_LIGHT: Record<HeatmapSchemeId, ColorStop[]> = {
 function buildHeatmapLut(scheme: HeatmapSchemeId, isLightBasemap: boolean): Uint8ClampedArray {
   const stops = isLightBasemap ? HEATMAP_STOPS_LIGHT[scheme] : HEATMAP_STOPS_DARK[scheme]
   const lut = new Uint8ClampedArray(256 * 4)
+  const alphaExp = isLightBasemap ? 0.38 : 0.48
   for (let i = 0; i < 256; i++) {
     const t = i / 255
     let s0 = stops[0]
@@ -218,7 +219,7 @@ function buildHeatmapLut(scheme: HeatmapSchemeId, isLightBasemap: boolean): Uint
     lut[i * 4] = Math.round(s0[1] + (s1[1] - s0[1]) * localT)
     lut[i * 4 + 1] = Math.round(s0[2] + (s1[2] - s0[2]) * localT)
     lut[i * 4 + 2] = Math.round(s0[3] + (s1[3] - s0[3]) * localT)
-    lut[i * 4 + 3] = i === 0 ? 0 : Math.min(255, Math.round(Math.pow(t, 0.52) * 255))
+    lut[i * 4 + 3] = i === 0 ? 0 : Math.min(255, Math.round(Math.pow(t, alphaExp) * 255))
   }
   return lut
 }
@@ -231,6 +232,16 @@ export const SCHEME_PRIMARY_HEX: Record<HeatmapSchemeId, string> = {
   purple: '#EC4899',
   orange: '#FC4C02',
   gray: '#E4E4E7',
+}
+
+export const SCHEME_PRIMARY_HEX_LIGHT: Record<HeatmapSchemeId, string> = {
+  moss: '#367A10',
+  hot: '#D93800',
+  gold: '#9A5B13',
+  blue: '#0369A1',
+  purple: '#9D174D',
+  orange: '#C2410C',
+  gray: '#1E293B',
 }
 
 function getRouteBounds(
@@ -365,13 +376,16 @@ export function CompositeRouteMap({
     const zoom = map.getZoom()
     const bounds = map.getBounds().pad(0.18)
 
-    const coreWidth = zoom <= 9 ? 1.05 : zoom <= 11 ? 1.35 : zoom <= 13 ? 1.75 : zoom <= 15 ? 2.1 : 2.5
-    const midGlowWidth = coreWidth * 1.9
-    const outerGlowWidth = coreWidth * 3.1
+    const isLight = isLightMapStyle(style)
+    const baseCore = zoom <= 9 ? 1.15 : zoom <= 11 ? 1.45 : zoom <= 13 ? 1.85 : zoom <= 15 ? 2.2 : 2.6
+    const coreWidth = isLight ? baseCore + 0.35 : baseCore
+    const midGlowWidth = coreWidth * (isLight ? 1.75 : 1.9)
+    const outerGlowWidth = coreWidth * (isLight ? 2.7 : 3.1)
 
-    const baseCoreAlpha = Math.min(0.42, Math.max(0.055, 0.145 * intensity))
-    const baseMidAlpha = Math.min(0.22, Math.max(0.028, 0.068 * intensity))
-    const baseOuterAlpha = Math.min(0.12, Math.max(0.014, 0.032 * intensity))
+    const boost = isLight ? 1.25 : 1.0
+    const baseCoreAlpha = Math.min(0.48, Math.max(0.07, 0.155 * intensity * boost))
+    const baseMidAlpha = Math.min(0.25, Math.max(0.032, 0.072 * intensity * boost))
+    const baseOuterAlpha = Math.min(0.14, Math.max(0.016, 0.034 * intensity * boost))
 
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
@@ -468,7 +482,14 @@ export function CompositeRouteMap({
     const saved = initialViewRef.current
     const map = L.map(containerRef.current, {
       center: saved ? [saved.lat, saved.lng] : [22.62, 114.32],
-      zoom: saved ? saved.zoom : 11,
+      zoom: saved ? Math.max(4, saved.zoom) : 11,
+      minZoom: 4,
+      maxZoom: 18,
+      maxBounds: [
+        [-82, -180],
+        [82, 180],
+      ],
+      maxBoundsViscosity: 1.0,
       zoomControl: !hideDefaultZoom,
       preferCanvas: true,
       attributionControl: false,
@@ -547,18 +568,23 @@ export function CompositeRouteMap({
       L.tileLayer(gaodeTileUrl, {
         subdomains: ['1', '2', '3', '4'],
         maxZoom: 18,
+        noWrap: true,
         className: styleClassMap[mapStyle],
       }).addTo(tiles)
     } else if (mapStyle === 'gaode-sat') {
       L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}', {
         subdomains: ['1', '2', '3', '4'],
         maxZoom: 18,
+        noWrap: true,
+        className: 'gaode-sat-tiles',
       }).addTo(tiles)
       if (showLabels) {
         L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}', {
           subdomains: ['1', '2', '3', '4'],
           maxZoom: 18,
-          opacity: 0.72,
+          noWrap: true,
+          opacity: 0.9,
+          className: 'gaode-sat-labels',
         }).addTo(tiles)
       }
     }
@@ -574,10 +600,10 @@ export function CompositeRouteMap({
     group.clearLayers()
     const isHeatmap = renderMode === 'heatmap'
     const isLight = isLightMapStyle(mapStyle)
-    const lineColor = isHeatmap
-      ? SCHEME_PRIMARY_HEX[heatScheme]
-      : isLight && strokeColor.toLowerCase() === '#e4e4e7'
-        ? '#1e293b'
+    const lineColor = isLight
+      ? SCHEME_PRIMARY_HEX_LIGHT[heatScheme]
+      : isHeatmap
+        ? SCHEME_PRIMARY_HEX[heatScheme]
         : strokeColor
     const hasSelection = selectedId !== null
 
@@ -586,8 +612,8 @@ export function CompositeRouteMap({
       const line = L.polyline(r.points, {
         renderer,
         color: lineColor,
-        weight: isHeatmap ? 9 : isLight ? 2.4 : 2.1,
-        opacity: isHeatmap ? 0.001 : hasSelection ? Math.min(0.16, opacity * 0.25) : opacity,
+        weight: isHeatmap ? 9 : isLight ? 2.6 : 2.2,
+        opacity: isHeatmap ? 0.001 : hasSelection ? Math.min(0.18, opacity * 0.25) : isLight ? Math.min(0.95, opacity + 0.15) : opacity,
         smoothFactor: 0.35,
         interactive: Boolean(onSelectRoute),
       })

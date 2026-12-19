@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import type * as echarts from 'echarts'
@@ -19,6 +19,9 @@ import {
   X,
   Maximize2,
   Minimize2,
+  ChevronDown,
+  ChevronLeft,
+  Check,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
@@ -36,14 +39,14 @@ import {
   type RenderMode,
 } from './mapPrefs'
 
-const HEAT_SCHEMES: Array<{ id: HeatmapSchemeId; label: string; gradient: string; dot: string }> = [
-  { id: 'hot', label: '烈焰 Hot', gradient: 'linear-gradient(90deg,#7c1d00 0%,#e83d00 35%,#fc4c02 60%,#ffae19 85%,#fff8d6 100%)', dot: '#fc4c02' },
-  { id: 'gold', label: '黑金 Gold', gradient: 'linear-gradient(90deg,#5c3a16 0%,#a87638 35%,#d4a373 65%,#f5ce86 88%,#fff8e4 100%)', dot: '#d4a373' },
-  { id: 'moss', label: '苔绿 Moss', gradient: 'linear-gradient(90deg,#203e0a 0%,#4f850d 38%,#84cc16 70%,#bef264 90%,#f4ffe0 100%)', dot: '#7cc225' },
-  { id: 'blue', label: '冰蓝 Blue', gradient: 'linear-gradient(90deg,#0c2a6b 0%,#1d4ed8 35%,#0ea5e9 68%,#7dd3fc 90%,#f0f9ff 100%)', dot: '#38bdf8' },
-  { id: 'purple', label: '紫红 Purple', gradient: 'linear-gradient(90deg,#3b0764 0%,#7e22ce 38%,#db2777 70%,#f472b6 90%,#fdf2f8 100%)', dot: '#ec4899' },
-  { id: 'orange', label: '纯橙 Orange', gradient: 'linear-gradient(90deg,#9a2b00 0%,#fc4c02 55%,#ff7638 85%,#ffdac4 100%)', dot: '#f97316' },
-  { id: 'gray', label: '极简 Gray', gradient: 'linear-gradient(90deg,#52525b 0%,#a1a1aa 50%,#e4e4e7 85%,#ffffff 100%)', dot: '#d4d4d8' },
+const HEAT_SCHEMES: Array<{ id: HeatmapSchemeId; label: string; desc: string; gradient: string; dot: string }> = [
+  { id: 'hot', label: '烈焰', desc: 'Hot', gradient: 'linear-gradient(135deg,#7c1d00 0%,#fc4c02 52%,#fff0b8 100%)', dot: '#fc4c02' },
+  { id: 'gold', label: '黑金', desc: 'Gold', gradient: 'linear-gradient(135deg,#5c3a16 0%,#d4a373 58%,#fff8e4 100%)', dot: '#d4a373' },
+  { id: 'moss', label: '苔绿', desc: 'Moss', gradient: 'linear-gradient(135deg,#203e0a 0%,#84cc16 62%,#f4ffe0 100%)', dot: '#7cc225' },
+  { id: 'blue', label: '冰蓝', desc: 'Blue', gradient: 'linear-gradient(135deg,#0c2a6b 0%,#0ea5e9 58%,#f0f9ff 100%)', dot: '#38bdf8' },
+  { id: 'purple', label: '紫红', desc: 'Purple', gradient: 'linear-gradient(135deg,#3b0764 0%,#db2777 58%,#fdf2f8 100%)', dot: '#ec4899' },
+  { id: 'orange', label: '纯橙', desc: 'Orange', gradient: 'linear-gradient(135deg,#9a2b00 0%,#fc4c02 55%,#ffdac4 100%)', dot: '#f97316' },
+  { id: 'gray', label: '极简', desc: 'Gray', gradient: 'linear-gradient(135deg,#52525b 0%,#a1a1aa 50%,#ffffff 100%)', dot: '#d4d4d8' },
 ]
 
 const CITY_MAP_THEMES: Array<{
@@ -62,10 +65,107 @@ const CITY_MAP_THEMES: Array<{
   { id: 'art-void', label: '纯黑星图', desc: '无底图纯轨迹', swatch: 'bg-[#050507]' },
 ]
 
-function MiniRouteSvg({ points, active }: { points: Array<[number, number]>; active: boolean }) {
-  const pathD = useMemo(() => {
-    if (!points || points.length < 2) return ''
-    let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity
+function YearDropdown({
+  value,
+  options,
+  onChange,
+  compact = false,
+}: {
+  value: string
+  options: Array<{ value: string; label: string }>
+  onChange: (next: string) => void
+  compact?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const boxRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
+        setOpen(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [open])
+
+  const current = options.find((o) => o.value === value) || options[0]
+
+  return (
+    <div
+      ref={boxRef}
+      className="relative"
+      style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className={`inline-flex items-center gap-1.5 font-mono text-xs text-white transition ${
+          compact
+            ? 'rounded-lg px-1.5 py-0.5 hover:bg-slate-800/80'
+            : 'rounded-lg border border-slate-700 bg-[#0f131b] px-2.5 py-1 hover:border-slate-500'
+        }`}
+      >
+        <span>{current?.label ?? value}</span>
+        <ChevronDown className={`h-3.5 w-3.5 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div className="absolute left-0 top-full z-[500] mt-1.5 max-h-64 min-w-[148px] overflow-y-auto rounded-xl border border-slate-700/90 bg-[#0f131b]/95 p-1 shadow-2xl backdrop-blur-md">
+          {options.map((opt) => {
+            const active = opt.value === value
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => {
+                  onChange(opt.value)
+                  setOpen(false)
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs transition ${
+                  active
+                    ? 'bg-cyan-500/20 text-cyan-300'
+                    : 'text-slate-200 hover:bg-slate-800/80 hover:text-white'
+                }`}
+              >
+                <span className="truncate">{opt.label}</span>
+                {active && <Check className="h-3.5 w-3.5 shrink-0 text-cyan-300" />}
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function RouteCardThumb({
+  points,
+  date,
+  active,
+}: {
+  points: Array<[number, number]>
+  date: string
+  active: boolean
+}) {
+  const { pathD, startPt, endPt } = useMemo(() => {
+    if (!points || points.length < 2) return { pathD: '', startPt: null, endPt: null }
+    let minLat = Infinity,
+      maxLat = -Infinity,
+      minLng = Infinity,
+      maxLng = -Infinity
     for (const [lat, lng] of points) {
       if (lat < minLat) minLat = lat
       if (lat > maxLat) maxLat = lat
@@ -74,40 +174,69 @@ function MiniRouteSvg({ points, active }: { points: Array<[number, number]>; act
     }
     const latSpan = Math.max(1e-5, maxLat - minLat)
     const lngSpan = Math.max(1e-5, maxLng - minLng)
-    const pad = 4
-    const size = 40
-    const scale = (size - pad * 2) / Math.max(latSpan, lngSpan)
-    const offsetX = (size - lngSpan * scale) / 2
-    const offsetY = (size - latSpan * scale) / 2
-    const step = Math.max(1, Math.floor(points.length / 44))
+    const W = 240
+    const H = 96
+    const padX = 20
+    const padY = 14
+    const scale = Math.min((W - padX * 2) / lngSpan, (H - padY * 2) / latSpan)
+    const offsetX = (W - lngSpan * scale) / 2
+    const offsetY = (H - latSpan * scale) / 2
+    const step = Math.max(1, Math.floor(points.length / 64))
     const cmds: string[] = []
+    let first: [number, number] | null = null
+    let last: [number, number] | null = null
     for (let i = 0; i < points.length; i += step) {
       const [lat, lng] = points[i]
       const x = offsetX + (lng - minLng) * scale
-      const y = size - (offsetY + (lat - minLat) * scale)
+      const y = H - (offsetY + (lat - minLat) * scale)
+      if (!first) first = [x, y]
+      last = [x, y]
       cmds.push(`${cmds.length === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`)
     }
-    return cmds.join(' ')
+    return { pathD: cmds.join(' '), startPt: first, endPt: last }
   }, [points])
 
   return (
     <div
-      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition ${
-        active ? 'border-amber-400/70 bg-amber-500/15' : 'border-slate-800 bg-[#090b10]'
+      className={`relative h-24 w-full overflow-hidden rounded-xl border transition ${
+        active
+          ? 'border-[#fc4c02]/50 bg-[#fff6f2]'
+          : 'border-slate-800/90 bg-[#f4f5f8]'
       }`}
+      style={{
+        backgroundImage:
+          'radial-gradient(rgba(100, 116, 139, 0.18) 1px, transparent 1px)',
+        backgroundSize: '14px 14px',
+      }}
     >
-      <svg viewBox="0 0 40 40" className="h-9 w-9">
+      <svg viewBox="0 0 240 96" className="h-full w-full">
         {pathD && (
-          <path
-            d={pathD}
-            fill="none"
-            stroke={active ? '#facc15' : '#22d3ee'}
-            strokeWidth={active ? 2.1 : 1.6}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
+          <>
+            <path
+              d={pathD}
+              fill="none"
+              stroke="#fc4c02"
+              strokeWidth={5.5}
+              strokeOpacity={active ? 0.22 : 0.14}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d={pathD}
+              fill="none"
+              stroke={active ? '#e04300' : '#fc4c02'}
+              strokeWidth={2.3}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
         )}
+        {startPt && <circle cx={startPt[0]} cy={startPt[1]} r={3} fill="#059669" stroke="#ffffff" strokeWidth={1.4} />}
+        {endPt && <circle cx={endPt[0]} cy={endPt[1]} r={3} fill="#e11d48" stroke="#ffffff" strokeWidth={1.4} />}
       </svg>
+      <span className="absolute right-2 top-2 rounded-full border border-slate-700/80 bg-[#090b10]/95 px-2 py-0.5 font-mono text-[10px] text-slate-300 backdrop-blur-sm">
+        {date}
+      </span>
     </div>
   )
 }
@@ -133,6 +262,9 @@ export function GeoPage() {
   const [heatIntensity, setHeatIntensity] = useState<number>(initPrefs.heatIntensity)
   const [lineOpacity, setLineOpacity] = useState<number>(initPrefs.lineOpacity)
   const [controlsOpen, setControlsOpen] = useState(initGeoMem.controlsOpen)
+  const [drawerOpen, setDrawerOpen] = useState(initGeoMem.drawerOpen)
+  const [openStylePicker, setOpenStylePicker] = useState<'mode' | 'labels' | 'map' | 'heat' | null>(null)
+  const optionsMenuRef = useRef<HTMLDivElement>(null)
   const [resetSig, setResetSig] = useState(0)
   const [zoomInSig, setZoomInSig] = useState(0)
   const [zoomOutSig, setZoomOutSig] = useState(0)
@@ -151,6 +283,18 @@ export function GeoPage() {
   }, [])
 
   useEffect(() => {
+    if (!controlsOpen) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (optionsMenuRef.current && !optionsMenuRef.current.contains(e.target as Node)) {
+        setOpenStylePicker(null)
+        setControlsOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    return () => window.removeEventListener('mousedown', onPointerDown)
+  }, [controlsOpen])
+
+  useEffect(() => {
     saveMapPrefs({ mapStyle, showLabels, renderMode, heatScheme, heatIntensity, lineOpacity })
   }, [mapStyle, showLabels, renderMode, heatScheme, heatIntensity, lineOpacity])
 
@@ -162,9 +306,10 @@ export function GeoPage() {
       climbSort,
       reportYear,
       controlsOpen,
+      drawerOpen,
       selectedRouteId,
     })
-  }, [tab, yearFilter, routeSort, climbSort, reportYear, controlsOpen, selectedRouteId])
+  }, [tab, yearFilter, routeSort, climbSort, reportYear, controlsOpen, drawerOpen, selectedRouteId])
 
   const handleViewportChange = (view: MapViewport) => {
     saveGeoMemory({ viewport: view })
@@ -248,329 +393,76 @@ export function GeoPage() {
     }
   }, [annualData])
 
-  return (
-    <div className="mx-auto max-w-[1600px] space-y-3 px-5 pb-4 pt-3">
-      {/* Minimal 3-mode Switcher Only */}
-      <div className="flex items-center">
-        <div className="inline-flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
-          <button
-            onClick={() => setTab('heatmap')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 ${
-              tab === 'heatmap' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Map className="h-3.5 w-3.5" /> 全历史热力图
-          </button>
-          <button
-            onClick={() => setTab('climbs')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 ${
-              tab === 'climbs' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Mountain className="h-3.5 w-3.5" /> 爬坡排行榜
-          </button>
-          <button
-            onClick={() => setTab('annual')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 ${
-              tab === 'annual' ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Sparkles className="h-3.5 w-3.5" /> 年度报告与艺术海报
-          </button>
-        </div>
-      </div>
+  if (tab === 'heatmap') {
+    const activeTheme = CITY_MAP_THEMES.find((t) => t.id === mapStyle) || CITY_MAP_THEMES[0]
+    const activeHeat = HEAT_SCHEMES.find((s) => s.id === heatScheme) || HEAT_SCHEMES[0]
+    const topOffset = mapFullscreen ? 'top-10' : 'top-3'
+    const drawerEase = 'duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
+    const mapControlShift = drawerOpen ? 'translate-x-[304px]' : 'translate-x-0'
 
-      {tab === 'heatmap' && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          {/* Map Area */}
-          <div className="lg:col-span-9">
-            <div
-              className={
-                mapFullscreen
-                  ? 'fixed inset-0 z-50 overflow-hidden bg-[#0a0907]'
-                  : 'relative h-[calc(100vh-96px)] min-h-[560px] overflow-hidden rounded-xl border border-slate-800/80 bg-[#0a0907]'
-              }
-            >
-              <CompositeRouteMap
-                routes={compositeRoutes}
-                mapStyle={mapStyle}
-                showLabels={showLabels}
-                renderMode={renderMode}
-                heatScheme={heatScheme}
-                heatIntensity={heatIntensity}
-                opacity={lineOpacity}
-                strokeColor={SCHEME_PRIMARY_HEX[heatScheme]}
-                selectedId={selectedRouteId}
-                hoveredId={hoveredRouteId}
-                onSelectRoute={(rt) => setSelectedRouteId((prev) => (prev === rt.id ? null : rt.id))}
-                resetViewSignal={resetSig}
-                zoomInSignal={zoomInSig}
-                zoomOutSignal={zoomOutSig}
-                initialView={initGeoMem.viewport}
-                onViewportChange={handleViewportChange}
-                hideDefaultZoom
-                fullHeight
+    return (
+      <div
+        className={
+          mapFullscreen
+            ? 'fixed inset-0 z-50 overflow-hidden bg-[#0a0907]'
+            : 'relative h-full w-full overflow-hidden bg-[#0a0907]'
+        }
+      >
+        {/* Full-bleed Map Canvas */}
+        <CompositeRouteMap
+          routes={compositeRoutes}
+          mapStyle={mapStyle}
+          showLabels={showLabels}
+          renderMode={renderMode}
+          heatScheme={heatScheme}
+          heatIntensity={heatIntensity}
+          opacity={lineOpacity}
+          strokeColor={SCHEME_PRIMARY_HEX[heatScheme]}
+          selectedId={selectedRouteId}
+          hoveredId={hoveredRouteId}
+          onSelectRoute={(rt) => setSelectedRouteId((prev) => (prev === rt.id ? null : rt.id))}
+          resetViewSignal={resetSig}
+          zoomInSignal={zoomInSig}
+          zoomOutSignal={zoomOutSig}
+          initialView={initGeoMem.viewport}
+          onViewportChange={handleViewportChange}
+          hideDefaultZoom
+          fullHeight
+        />
+
+        {/* Left Collapsible Route Drawer with Attached Handle */}
+        <div
+          className={`absolute bottom-3 left-3 z-[425] flex w-[288px] flex-col rounded-2xl border border-slate-700/80 bg-[#0b0e14]/95 shadow-2xl backdrop-blur-md transition-transform ${drawerEase} ${topOffset} ${
+            drawerOpen ? 'translate-x-0' : '-translate-x-[300px]'
+          }`}
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+        >
+          {/* Attached Collapse / Expand Handle (moves seamlessly with drawer) */}
+          <button
+            type="button"
+            onClick={() => setDrawerOpen((v) => !v)}
+            title={drawerOpen ? '收起轨迹面板' : '展开轨迹面板'}
+            className="absolute -right-[22px] top-1/2 z-[430] flex h-12 w-[22px] -translate-y-1/2 items-center justify-center rounded-r-xl border border-l-0 border-slate-700/85 bg-[#0b0e14]/95 text-slate-300 shadow-lg backdrop-blur-md transition-colors hover:bg-[#161d2b] hover:text-white"
+          >
+            <ChevronLeft
+              className={`h-3.5 w-3.5 transition-transform ${drawerEase} ${drawerOpen ? 'rotate-0' : 'rotate-180'}`}
+            />
+          </button>
+
+          {/* Search Input */}
+          <div className="p-3 pb-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+              <input
+                value={routeSearch}
+                onChange={(e) => setRouteSearch(e.target.value)}
+                placeholder="搜索轨迹标题或日期..."
+                className="w-full rounded-full border border-slate-700/80 bg-[#121722] py-2 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400/70 focus:outline-none"
               />
-
-              {/* Top-left floating filter, mode & quick style bar */}
-              <div className="absolute left-3 top-3 z-[420] flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#090b10]/88 px-2.5 py-1.5 text-xs shadow-lg backdrop-blur">
-                <select
-                  value={yearFilter}
-                  onChange={(e) => {
-                    setYearFilter(e.target.value)
-                    setSelectedRouteId(null)
-                  }}
-                  className="bg-transparent font-mono text-xs text-white focus:outline-none"
-                >
-                  <option value="all" className="bg-[#0f131b]">
-                    全部年份 ({compositeRoutes.length} 条)
-                  </option>
-                  {(geoData?.years || []).map((y: string) => (
-                    <option key={y} value={y} className="bg-[#0f131b]">
-                      {y} 年
-                    </option>
-                  ))}
-                </select>
-                <span className="text-slate-700">|</span>
-                <div className="inline-flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-[11px]">
-                  <button
-                    onClick={() => setRenderMode('heatmap')}
-                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 ${
-                      renderMode === 'heatmap' ? 'bg-orange-500/20 text-orange-300' : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <Flame className="h-3 w-3" /> 热力
-                  </button>
-                  <button
-                    onClick={() => setRenderMode('lines')}
-                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 ${
-                      renderMode === 'lines' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <Layers className="h-3 w-3" /> 线条
-                  </button>
-                </div>
-                <button
-                  onClick={() => setShowLabels((v) => !v)}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
-                    showLabels
-                      ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-                      : 'border-slate-800 bg-[#0f131b] text-slate-400 hover:text-white'
-                  }`}
-                  title="切换城市路名与地名标注"
-                >
-                  <Tag className="h-3 w-3" /> {showLabels ? '含标注' : '无字肌理'}
-                </button>
-                <button
-                  onClick={() => setControlsOpen((v) => !v)}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
-                    controlsOpen
-                      ? 'border-amber-500/50 bg-amber-500/20 text-amber-300'
-                      : 'border-slate-700 bg-[#0f131b] text-slate-200 hover:border-slate-500'
-                  }`}
-                >
-                  <SlidersHorizontal className="h-3 w-3" /> 底图与配色
-                </button>
-                {selectedRoute && (
-                  <button
-                    onClick={() => setSelectedRouteId(null)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-500/30"
-                  >
-                    <X className="h-3 w-3" /> 取消聚光灯
-                  </button>
-                )}
-              </div>
-
-              {/* Top-right zoom, recenter & fullscreen controls */}
-              <div
-                className={`absolute right-3 z-[420] flex flex-col gap-1 rounded-xl border border-slate-700/80 bg-[#090b10]/85 p-1 backdrop-blur ${
-                  mapFullscreen ? 'top-10' : 'top-3'
-                }`}
-              >
-                <button
-                  onClick={() => setZoomInSig((n) => n + 1)}
-                  className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
-                  title="放大"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  onClick={() => setZoomOutSig((n) => n + 1)}
-                  className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
-                  title="缩小"
-                >
-                  <Minus className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  onClick={() => {
-                    setSelectedRouteId(null)
-                    setResetSig((n) => n + 1)
-                  }}
-                  className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
-                  title="回到全历史轨迹视野"
-                >
-                  <Crosshair className="h-3.5 w-3.5" />
-                </button>
-                <div className="my-0.5 border-t border-slate-800" />
-                <button
-                  onClick={() => setMapFullscreen((v) => !v)}
-                  className={`rounded-lg p-1.5 transition ${
-                    mapFullscreen
-                      ? 'bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500/30'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`}
-                  title={mapFullscreen ? '退出全屏 (ESC)' : '全屏查看热力地图'}
-                >
-                  {mapFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-                </button>
-              </div>
-
-              {/* Collapsible City-Map Themes & 256-level Strava Heatmap Drawer */}
-              {controlsOpen && (
-                <div className="absolute left-3 top-14 z-[430] w-[320px] space-y-3 rounded-xl border border-slate-700/90 bg-[#090b10]/94 p-3.5 text-xs shadow-2xl backdrop-blur">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-white">高德城市肌理底图 (7 套)</span>
-                    <button onClick={() => setControlsOpen(false)} className="text-slate-400 hover:text-white">
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {CITY_MAP_THEMES.map((t) => (
-                      <button
-                        key={t.id}
-                        onClick={() => {
-                          setMapStyle(t.id)
-                          if (t.recommendedHeat) setHeatScheme(t.recommendedHeat)
-                        }}
-                        className={`flex items-center gap-2 rounded-lg border p-1.5 text-left transition ${
-                          mapStyle === t.id
-                            ? 'border-amber-400/80 bg-amber-500/10'
-                            : 'border-slate-800 bg-[#11151e] hover:border-slate-600'
-                        }`}
-                      >
-                        <span className={`h-6 w-6 shrink-0 rounded-md border border-white/15 ${t.swatch}`} />
-                        <div className="min-w-0">
-                          <div className="truncate text-[11px] font-medium text-slate-100">{t.label}</div>
-                          <div className="truncate text-[9px] text-slate-400">{t.desc}</div>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
-                    <div className="font-semibold text-white">Strava 256 级热力色带</div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {HEAT_SCHEMES.map((s) => (
-                        <button
-                          key={s.id}
-                          onClick={() => setHeatScheme(s.id)}
-                          className={`rounded-lg border p-1.5 text-left transition ${
-                            heatScheme === s.id
-                              ? 'border-cyan-400/80 bg-cyan-500/10'
-                              : 'border-slate-800 bg-[#11151e] hover:border-slate-600'
-                          }`}
-                        >
-                          <div className="mb-1 flex items-center justify-between text-[10px] text-slate-200">
-                            <span>{s.label}</span>
-                            <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.dot }} />
-                          </div>
-                          <div className="h-1.5 w-full rounded-full" style={{ background: s.gradient }} />
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2 border-t border-slate-800 pt-2.5">
-                    {renderMode === 'heatmap' ? (
-                      <div>
-                        <div className="mb-1 flex justify-between text-[11px] text-slate-300">
-                          <span>热力叠加亮度</span>
-                          <span className="font-mono text-cyan-300">{heatIntensity.toFixed(2)}x</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.4}
-                          max={1.6}
-                          step={0.05}
-                          value={heatIntensity}
-                          onChange={(e) => setHeatIntensity(Number(e.target.value))}
-                          className="w-full accent-orange-400"
-                        />
-                      </div>
-                    ) : (
-                      <div>
-                        <div className="mb-1 flex justify-between text-[11px] text-slate-300">
-                          <span>线条透明度</span>
-                          <span className="font-mono text-cyan-300">{Math.round(lineOpacity * 100)}%</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.15}
-                          max={0.95}
-                          step={0.05}
-                          value={lineOpacity}
-                          onChange={(e) => setLineOpacity(Number(e.target.value))}
-                          className="w-full accent-cyan-400"
-                        />
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Bottom floating 3-mode GPS Rectification Bar when a route is selected */}
-              {selectedRoute && (
-                <div className="absolute bottom-3 left-3 right-3 z-[420] flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700/80 bg-[#090b10]/92 px-4 py-2.5 text-xs shadow-xl backdrop-blur">
-                  <div>
-                    <div className="font-semibold text-white">{selectedRoute.title}</div>
-                    <div className="font-mono text-[11px] text-slate-400">
-                      {selectedRoute.start_time.slice(0, 10)} · {(selectedRoute.distance_m / 1000).toFixed(1)} km · +
-                      {Math.round(selectedRoute.elevation_gain_m)} m
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0f131b] p-0.5 text-[11px]">
-                      <Compass className="ml-1.5 h-3.5 w-3.5 text-cyan-400" />
-                      {(
-                        [
-                          { id: 'wgs84', label: '标准 WGS-84' },
-                          { id: 'gcj02_to_wgs84', label: 'GCJ-02→WGS-84' },
-                          { id: 'wgs84_to_gcj02', label: 'iGPSPORT 反向' },
-                        ] as const
-                      ).map((m) => {
-                        const active =
-                          selectedRoute.coord_mode || (selectedRoute.coord_corrected ? 'gcj02_to_wgs84' : 'wgs84')
-                        return (
-                          <button
-                            key={m.id}
-                            disabled={gcjMut.isPending}
-                            onClick={() => gcjMut.mutate({ id: selectedRoute.id, mode: m.id })}
-                            className={`rounded px-2 py-1 ${
-                              active === m.id ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            {m.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-                    <Link
-                      to={`/data/${selectedRoute.id}`}
-                      className="inline-flex items-center gap-1 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
-                    >
-                      单次实验室 <ExternalLink className="h-3 w-3" />
-                    </Link>
-                  </div>
-                </div>
-              )}
             </div>
-          </div>
-
-          {/* Right Route List Sidebar with Mini SVG Silhouettes */}
-          <div className="flex h-[calc(100vh-96px)] min-h-[560px] flex-col rounded-xl border border-slate-800/80 bg-[#0f131b] p-3 lg:col-span-3">
-            <div className="mb-2 flex items-center justify-between text-xs font-semibold text-white">
-              <span>户外轨迹 ({filteredListRoutes.length})</span>
-              <div className="flex gap-1 text-[10px] font-normal">
+            <div className="mt-2.5 flex items-center justify-between px-0.5 text-[11px]">
+              <span className="font-mono text-slate-400">{filteredListRoutes.length} 条户外轨迹</span>
+              <div className="flex gap-1">
                 {(
                   [
                     { id: 'date', label: '日期' },
@@ -580,9 +472,12 @@ export function GeoPage() {
                 ).map((s) => (
                   <button
                     key={s.id}
+                    type="button"
                     onClick={() => setRouteSort(s.id)}
-                    className={`rounded px-1.5 py-0.5 ${
-                      routeSort === s.id ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
+                    className={`rounded-full px-2 py-0.5 text-[10px] transition ${
+                      routeSort === s.id
+                        ? 'bg-cyan-500/20 font-medium text-cyan-300'
+                        : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-100'
                     }`}
                   >
                     {s.label}
@@ -590,49 +485,571 @@ export function GeoPage() {
                 ))}
               </div>
             </div>
-            <div className="relative mb-2">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
-              <input
-                value={routeSearch}
-                onChange={(e) => setRouteSearch(e.target.value)}
-                placeholder="搜索轨迹标题或日期..."
-                className="w-full rounded-lg border border-slate-800 bg-[#090b10] py-1.5 pl-8 pr-2 text-xs text-slate-200 placeholder:text-slate-500 focus:border-cyan-500/50 focus:outline-none"
-              />
-            </div>
-            <div className="flex-1 space-y-1.5 overflow-y-auto pr-1">
-              {filteredListRoutes.map((rt) => {
-                const active = rt.id === selectedRouteId
-                return (
-                  <button
-                    key={rt.id}
-                    onMouseEnter={() => setHoveredRouteId(rt.id)}
-                    onMouseLeave={() => setHoveredRouteId((prev) => (prev === rt.id ? null : prev))}
-                    onClick={() => setSelectedRouteId(active ? null : rt.id)}
-                    className={`flex w-full items-center gap-2.5 rounded-lg border p-2 text-left transition ${
-                      active
-                        ? 'border-amber-400 bg-amber-500/10'
-                        : 'border-slate-800/80 bg-[#141923] hover:border-cyan-500/40'
-                    }`}
-                  >
-                    <MiniRouteSvg points={rt.points} active={active} />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium text-slate-100">{rt.title}</div>
-                      <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-slate-400">
-                        <span>{rt.date}</span>
-                        <span className="text-cyan-300">{(rt.distance_m / 1000).toFixed(1)} km</span>
-                        <span className="text-emerald-300">+{Math.round(rt.elevation_gain_m)}m</span>
-                      </div>
+          </div>
+
+          {/* Route Cards List */}
+          <div className="flex-1 space-y-2.5 overflow-y-auto px-3 pb-3">
+            {filteredListRoutes.map((rt) => {
+              const active = rt.id === selectedRouteId
+              return (
+                <button
+                  key={rt.id}
+                  type="button"
+                  onMouseEnter={() => setHoveredRouteId(rt.id)}
+                  onMouseLeave={() => setHoveredRouteId((prev) => (prev === rt.id ? null : prev))}
+                  onClick={() => setSelectedRouteId(active ? null : rt.id)}
+                  className={`group block w-full rounded-xl border p-2 text-left transition ${
+                    active
+                      ? 'border-amber-400/80 bg-amber-500/10 ring-1 ring-amber-400/30'
+                      : 'border-slate-800/90 bg-[#111621]/90 hover:border-slate-600 hover:bg-[#151c2a]'
+                  }`}
+                >
+                  <RouteCardThumb points={rt.points} date={rt.date} active={active} />
+                  <div className="mt-2 px-0.5">
+                    <div className="truncate text-xs font-semibold text-slate-100 group-hover:text-white">
+                      {rt.title}
                     </div>
-                  </button>
-                )
-              })}
-              {filteredListRoutes.length === 0 && (
-                <div className="py-16 text-center text-xs text-slate-500">暂无含 GPS 坐标的户外活动轨迹。</div>
-              )}
-            </div>
+                    <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-slate-400">
+                      <span className="text-cyan-300">{(rt.distance_m / 1000).toFixed(1)} 公里</span>
+                      <span className="text-slate-600">·</span>
+                      <span className="text-emerald-300">+{Math.round(rt.elevation_gain_m)} 米</span>
+                    </div>
+                  </div>
+                </button>
+              )
+            })}
+            {filteredListRoutes.length === 0 && (
+              <div className="py-16 text-center text-xs text-slate-500">暂无含 GPS 坐标的户外活动轨迹。</div>
+            )}
           </div>
         </div>
-      )}
+
+        {/* Top Floating Pill Controls (Next to Drawer) */}
+        <div
+          className={`absolute left-4 z-[425] flex flex-wrap items-center gap-2 transition-transform ${drawerEase} ${topOffset} ${mapControlShift}`}
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+        >
+          {/* Year Pill */}
+          <div className="rounded-full border border-slate-700/90 bg-[#0b0e14]/95 px-2.5 py-1 shadow-lg backdrop-blur-md">
+            <YearDropdown
+              compact
+              value={yearFilter}
+              options={[
+                {
+                  value: 'all',
+                  label: yearFilter === 'all' ? `全部年份 (${compositeRoutes.length} 条)` : '全部年份',
+                },
+                ...(geoData?.years || []).map((y: string) => ({ value: y, label: `${y} 年` })),
+              ]}
+              onChange={(next) => {
+                setYearFilter(next)
+                setSelectedRouteId(null)
+              }}
+            />
+          </div>
+
+          {/* Unified Map Options Pill + Anchored Popover */}
+          <div ref={optionsMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setOpenStylePicker(null)
+                setControlsOpen((v) => !v)
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[11px] font-medium shadow-lg backdrop-blur-md transition ${
+                controlsOpen
+                  ? 'border-amber-500/60 bg-[#0b0e14]/95 text-amber-300'
+                  : 'border-slate-700/90 bg-[#0b0e14]/95 text-slate-200 hover:border-slate-500 hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>地图选项</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-slate-400 transition-transform ${controlsOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {controlsOpen && (
+              <div
+                className="absolute left-0 top-full z-[450] mt-2 w-[288px] space-y-2.5 rounded-2xl border border-slate-700/90 bg-[#0b0e14]/95 p-3.5 text-xs shadow-2xl backdrop-blur-md"
+                style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                {/* 地图类型 Dropdown */}
+                <div className="relative space-y-1">
+                  <div className="text-[11px] font-medium text-slate-400">地图类型</div>
+                  <button
+                    type="button"
+                    onClick={() => setOpenStylePicker((p) => (p === 'map' ? null : 'map'))}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-700/80 bg-[#11151e] px-2.5 py-2 text-left transition hover:border-slate-500"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className={`h-5 w-5 shrink-0 rounded border border-white/15 ${activeTheme.swatch}`} />
+                      <span className="truncate font-medium text-slate-100">{activeTheme.label}</span>
+                      <span className="truncate text-[10px] text-slate-400">{activeTheme.desc}</span>
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${
+                        openStylePicker === 'map' ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                  {openStylePicker === 'map' && (
+                    <div className="absolute left-0 right-0 top-full z-[520] mt-1 space-y-1 rounded-xl border border-slate-700/90 bg-[#0f131b] p-1.5 shadow-2xl">
+                      {CITY_MAP_THEMES.map((t) => {
+                        const selected = mapStyle === t.id
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              setMapStyle(t.id)
+                              if (t.recommendedHeat) setHeatScheme(t.recommendedHeat)
+                              setOpenStylePicker(null)
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${
+                              selected
+                                ? 'bg-amber-500/15 text-amber-200 ring-1 ring-amber-400/50'
+                                : 'text-slate-200 hover:bg-slate-800/80'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span className={`h-5 w-5 shrink-0 rounded border border-white/15 ${t.swatch}`} />
+                              <span className="truncate text-[11px] font-medium text-slate-100">{t.label}</span>
+                              <span className="truncate text-[10px] text-slate-400">{t.desc}</span>
+                            </span>
+                            {selected && <Check className="h-3.5 w-3.5 shrink-0 text-amber-300" />}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* 轨迹颜色 Dropdown */}
+                <div className="relative space-y-1">
+                  <div className="text-[11px] font-medium text-slate-400">轨迹颜色</div>
+                  <button
+                    type="button"
+                    onClick={() => setOpenStylePicker((p) => (p === 'heat' ? null : 'heat'))}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-700/80 bg-[#11151e] px-2.5 py-2 text-left transition hover:border-slate-500"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        className="h-5 w-5 shrink-0 rounded border border-white/15"
+                        style={{ background: activeHeat.gradient }}
+                      />
+                      <span className="truncate font-medium text-slate-100">{activeHeat.label}</span>
+                      <span className="truncate text-[10px] text-slate-400">{activeHeat.desc}</span>
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${
+                        openStylePicker === 'heat' ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                  {openStylePicker === 'heat' && (
+                    <div className="absolute left-0 right-0 top-full z-[520] mt-1 space-y-1 rounded-xl border border-slate-700/90 bg-[#0f131b] p-1.5 shadow-2xl">
+                      {HEAT_SCHEMES.map((s) => {
+                        const selected = heatScheme === s.id
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => {
+                              setHeatScheme(s.id)
+                              setOpenStylePicker(null)
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${
+                              selected
+                                ? 'bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-400/50'
+                                : 'text-slate-200 hover:bg-slate-800/80'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="h-5 w-5 shrink-0 rounded border border-white/15"
+                                style={{ background: s.gradient }}
+                              />
+                              <span className="truncate text-[11px] font-medium text-slate-100">{s.label}</span>
+                              <span className="truncate text-[10px] text-slate-400">{s.desc}</span>
+                            </span>
+                            {selected && <Check className="h-3.5 w-3.5 shrink-0 text-cyan-300" />}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* 城市标注 Dropdown */}
+                <div className="relative space-y-1">
+                  <div className="text-[11px] font-medium text-slate-400">城市标注</div>
+                  <button
+                    type="button"
+                    onClick={() => setOpenStylePicker((p) => (p === 'labels' ? null : 'labels'))}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-700/80 bg-[#11151e] px-2.5 py-2 text-left transition hover:border-slate-500"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border border-white/15 ${
+                          showLabels ? 'bg-cyan-500/20 text-cyan-300' : 'bg-slate-800 text-slate-300'
+                        }`}
+                      >
+                        <Tag className="h-3 w-3" />
+                      </span>
+                      <span className="truncate font-medium text-slate-100">
+                        {showLabels ? '含标注' : '无字肌理'}
+                      </span>
+                      <span className="truncate text-[10px] text-slate-400">
+                        {showLabels ? '显示地名与路名' : '纯净路网底图'}
+                      </span>
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${
+                        openStylePicker === 'labels' ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                  {openStylePicker === 'labels' && (
+                    <div className="absolute left-0 right-0 top-full z-[520] mt-1 space-y-1 rounded-xl border border-slate-700/90 bg-[#0f131b] p-1.5 shadow-2xl">
+                      {(
+                        [
+                          { val: false, label: '无字肌理', desc: '纯净路网底图' },
+                          { val: true, label: '含标注', desc: '显示地名与路名' },
+                        ] as const
+                      ).map((opt) => {
+                        const selected = showLabels === opt.val
+                        return (
+                          <button
+                            key={String(opt.val)}
+                            type="button"
+                            onClick={() => {
+                              setShowLabels(opt.val)
+                              setOpenStylePicker(null)
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${
+                              selected
+                                ? 'bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-400/50'
+                                : 'text-slate-200 hover:bg-slate-800/80'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border border-white/15 ${
+                                  opt.val ? 'bg-cyan-500/20 text-cyan-300' : 'bg-slate-800 text-slate-300'
+                                }`}
+                              >
+                                <Tag className="h-3 w-3" />
+                              </span>
+                              <span className="truncate text-[11px] font-medium text-slate-100">{opt.label}</span>
+                              <span className="truncate text-[10px] text-slate-400">{opt.desc}</span>
+                            </span>
+                            {selected && <Check className="h-3.5 w-3.5 shrink-0 text-cyan-300" />}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* 显示模式 Dropdown */}
+                <div className="relative space-y-1">
+                  <div className="text-[11px] font-medium text-slate-400">显示模式</div>
+                  <button
+                    type="button"
+                    onClick={() => setOpenStylePicker((p) => (p === 'mode' ? null : 'mode'))}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-700/80 bg-[#11151e] px-2.5 py-2 text-left transition hover:border-slate-500"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border border-white/15 ${
+                          renderMode === 'heatmap'
+                            ? 'bg-orange-500/20 text-orange-300'
+                            : 'bg-cyan-500/20 text-cyan-300'
+                        }`}
+                      >
+                        {renderMode === 'heatmap' ? <Flame className="h-3 w-3" /> : <Layers className="h-3 w-3" />}
+                      </span>
+                      <span className="truncate font-medium text-slate-100">
+                        {renderMode === 'heatmap' ? '热图' : '线条'}
+                      </span>
+                      <span className="truncate text-[10px] text-slate-400">
+                        {renderMode === 'heatmap' ? '叠加密度热力' : '单条轨迹线条'}
+                      </span>
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${
+                        openStylePicker === 'mode' ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                  {openStylePicker === 'mode' && (
+                    <div className="absolute left-0 right-0 top-full z-[520] mt-1 space-y-1 rounded-xl border border-slate-700/90 bg-[#0f131b] p-1.5 shadow-2xl">
+                      {(
+                        [
+                          { id: 'heatmap', label: '热图', desc: '叠加密度热力' },
+                          { id: 'lines', label: '线条', desc: '单条轨迹线条' },
+                        ] as const
+                      ).map((m) => {
+                        const selected = renderMode === m.id
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => {
+                              setRenderMode(m.id)
+                              setOpenStylePicker(null)
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${
+                              selected
+                                ? 'bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-400/50'
+                                : 'text-slate-200 hover:bg-slate-800/80'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border border-white/15 ${
+                                  m.id === 'heatmap'
+                                    ? 'bg-orange-500/20 text-orange-300'
+                                    : 'bg-cyan-500/20 text-cyan-300'
+                                }`}
+                              >
+                                {m.id === 'heatmap' ? <Flame className="h-3 w-3" /> : <Layers className="h-3 w-3" />}
+                              </span>
+                              <span className="truncate text-[11px] font-medium text-slate-100">{m.label}</span>
+                              <span className="truncate text-[10px] text-slate-400">{m.desc}</span>
+                            </span>
+                            {selected && <Check className="h-3.5 w-3.5 shrink-0 text-cyan-300" />}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2 border-t border-slate-800 pt-2.5">
+                  {renderMode === 'heatmap' ? (
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11px] text-slate-300">
+                        <span>热力叠加亮度</span>
+                        <span className="font-mono text-cyan-300">{heatIntensity.toFixed(2)}x</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.4}
+                        max={1.6}
+                        step={0.05}
+                        value={heatIntensity}
+                        onChange={(e) => setHeatIntensity(Number(e.target.value))}
+                        className="w-full accent-orange-400"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11px] text-slate-300">
+                        <span>线条透明度</span>
+                        <span className="font-mono text-cyan-300">{Math.round(lineOpacity * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={0.95}
+                        step={0.05}
+                        value={lineOpacity}
+                        onChange={(e) => setLineOpacity(Number(e.target.value))}
+                        className="w-full accent-cyan-400"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {selectedRoute && (
+            <button
+              type="button"
+              onClick={() => setSelectedRouteId(null)}
+              className="inline-flex items-center gap-1 rounded-full border border-amber-500/50 bg-[#0b0e14]/95 px-3 py-1.5 text-[11px] font-medium text-amber-300 shadow-lg backdrop-blur-md hover:bg-amber-500/20"
+            >
+              <X className="h-3 w-3" /> 取消聚光灯
+            </button>
+          )}
+        </div>
+
+        {/* Top-Right Floating Mode Switcher Pills */}
+        <div
+          className={`absolute right-3 z-[425] flex items-center gap-1.5 ${topOffset}`}
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+        >
+          <div className="inline-flex rounded-full border border-slate-700/90 bg-[#0b0e14]/95 p-0.5 text-xs shadow-lg backdrop-blur-md">
+            <button
+              type="button"
+              onClick={() => setTab('heatmap')}
+              className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/20 px-3 py-1 text-[11px] font-medium text-cyan-300"
+            >
+              <Map className="h-3.5 w-3.5" /> 热力图
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMapFullscreen(false)
+                setTab('climbs')
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium text-slate-300 transition hover:text-white"
+            >
+              <Mountain className="h-3.5 w-3.5" /> 爬坡榜
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMapFullscreen(false)
+                setTab('annual')
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium text-slate-300 transition hover:text-white"
+            >
+              <Sparkles className="h-3.5 w-3.5" /> 年度海报
+            </button>
+          </div>
+        </div>
+
+        {/* Left Vertical Map Controls (Zoom Pill + Recenter + Fullscreen) */}
+        <div
+          className={`absolute left-4 z-[420] flex flex-col items-center gap-2 transition-transform ${drawerEase} ${
+            mapFullscreen ? 'top-[88px]' : 'top-[60px]'
+          } ${mapControlShift}`}
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+        >
+          <div className="flex flex-col overflow-hidden rounded-full border border-slate-700/90 bg-[#0b0e14]/95 shadow-lg backdrop-blur-md">
+            <button
+              type="button"
+              onClick={() => setZoomInSig((n) => n + 1)}
+              className="flex h-8 w-8 items-center justify-center text-slate-200 transition hover:bg-slate-800 hover:text-white"
+              title="放大"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+            <div className="mx-1.5 border-t border-slate-800" />
+            <button
+              type="button"
+              onClick={() => setZoomOutSig((n) => n + 1)}
+              className="flex h-8 w-8 items-center justify-center text-slate-200 transition hover:bg-slate-800 hover:text-white"
+              title="缩小"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedRouteId(null)
+              setResetSig((n) => n + 1)
+            }}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-700/90 bg-[#0b0e14]/95 text-slate-200 shadow-lg backdrop-blur-md transition hover:bg-slate-800 hover:text-white"
+            title="回到全历史轨迹视野"
+          >
+            <Crosshair className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMapFullscreen((v) => !v)}
+            className={`flex h-8 w-8 items-center justify-center rounded-full border shadow-lg backdrop-blur-md transition ${
+              mapFullscreen
+                ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500/30'
+                : 'border-slate-700/90 bg-[#0b0e14]/95 text-slate-200 hover:bg-slate-800 hover:text-white'
+            }`}
+            title={mapFullscreen ? '退出全屏 (ESC)' : '全屏查看热力地图'}
+          >
+            {mapFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+
+        {/* Bottom Floating 3-mode GPS Rectification Bar when a route is selected */}
+        {selectedRoute && (
+          <div
+            className={`absolute bottom-4 right-4 z-[425] flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-700/90 bg-[#0b0e14]/95 px-4 py-2.5 text-xs shadow-2xl backdrop-blur-md transition-[left] ${drawerEase} ${
+              drawerOpen ? 'left-[320px]' : 'left-4'
+            }`}
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+          >
+            <div className="min-w-0">
+              <div className="truncate font-semibold text-white">{selectedRoute.title}</div>
+              <div className="font-mono text-[11px] text-slate-400">
+                {selectedRoute.start_time.slice(0, 10)} · {(selectedRoute.distance_m / 1000).toFixed(1)} km · +
+                {Math.round(selectedRoute.elevation_gain_m)} m
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0f131b] p-0.5 text-[11px]">
+                <Compass className="ml-1.5 h-3.5 w-3.5 text-cyan-400" />
+                {(
+                  [
+                    { id: 'wgs84', label: '标准 WGS-84' },
+                    { id: 'gcj02_to_wgs84', label: 'GCJ-02→WGS-84' },
+                    { id: 'wgs84_to_gcj02', label: 'iGPSPORT 反向' },
+                  ] as const
+                ).map((m) => {
+                  const active =
+                    selectedRoute.coord_mode || (selectedRoute.coord_corrected ? 'gcj02_to_wgs84' : 'wgs84')
+                  return (
+                    <button
+                      key={m.id}
+                      disabled={gcjMut.isPending}
+                      onClick={() => gcjMut.mutate({ id: selectedRoute.id, mode: m.id })}
+                      className={`rounded px-2 py-1 ${
+                        active === m.id ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  )
+                })}
+              </div>
+              <Link
+                to={`/data/${selectedRoute.id}`}
+                className="inline-flex items-center gap-1 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+              >
+                单次实验室 <ExternalLink className="h-3 w-3" />
+              </Link>
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="w-full space-y-3 px-5 pb-4 pt-3">
+      {/* Minimal 3-mode Switcher Only */}
+      <div className="flex items-center">
+        <div className="inline-flex rounded-full border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
+          <button
+            onClick={() => setTab('heatmap')}
+            className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-slate-400 hover:text-white"
+          >
+            <Map className="h-3.5 w-3.5" /> 全历史热力图
+          </button>
+          <button
+            onClick={() => setTab('climbs')}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 ${
+              tab === 'climbs' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Mountain className="h-3.5 w-3.5" /> 爬坡排行榜
+          </button>
+          <button
+            onClick={() => setTab('annual')}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 ${
+              tab === 'annual' ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" /> 年度报告与艺术海报
+          </button>
+        </div>
+      </div>
 
       {tab === 'climbs' && (
         <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 space-y-3">
@@ -780,12 +1197,24 @@ export function GeoPage() {
           <div
             className={
               posterFullscreen
-                ? 'fixed inset-0 z-50 overflow-y-auto bg-[#07090e]/98 px-6 pb-6 pt-10 backdrop-blur'
+                ? 'fixed inset-0 z-50 overflow-y-auto bg-[#07090e]/95 px-6 pb-6 pt-10 backdrop-blur-md'
                 : 'rounded-xl border border-slate-800/80 bg-[#0f131b] p-4'
             }
           >
             <div className="mb-3 flex items-center justify-between gap-2">
-              <div className="text-sm font-semibold text-white">年度轨迹艺术海报与矩阵工坊</div>
+              <div className="flex items-center gap-2.5">
+                <div className="text-sm font-semibold text-white">年度轨迹艺术海报与矩阵工坊</div>
+                {posterFullscreen && (
+                  <YearDropdown
+                    value={String(reportYear)}
+                    options={(annualData?.available_years || [reportYear]).map((y: number) => ({
+                      value: String(y),
+                      label: `${y} 年`,
+                    }))}
+                    onChange={(next) => setReportYear(Number(next))}
+                  />
+                )}
+              </div>
               <button
                 onClick={() => setPosterFullscreen((v) => !v)}
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${

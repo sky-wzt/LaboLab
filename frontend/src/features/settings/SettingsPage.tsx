@@ -382,7 +382,7 @@ export function SettingsPage() {
   const latestProfile = profiles?.[0]
 
   return (
-    <div className="mx-auto max-w-5xl space-y-3 p-6">
+    <div className="w-full space-y-3 p-6">
       <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
         <div>
           <h1 className="text-xl font-semibold text-white">设置</h1>
@@ -1093,7 +1093,7 @@ export function SettingsPage() {
           <div className="space-y-3 border-t border-slate-800/80 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="font-mono text-[11px] text-slate-400">
-                当前版本：v{upd.currentVersion || '0.1.6'} · 更新源：GitHub Releases (sky-wzt/LaboLab)
+                当前版本：v{upd.currentVersion || '0.1.7'} · 更新源：GitHub Releases (sky-wzt/LaboLab)
               </p>
           {desktopUpdater ? (
             <div className="flex items-center gap-2">

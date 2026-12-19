@@ -364,35 +364,29 @@ export function FitnessPage() {
   const latestW = well?.latest
 
   return (
-    <div className="mx-auto max-w-[1480px] space-y-5 p-6">
-      {/* Header */}
+    <div className="w-full space-y-5 p-6">
+      {/* Top Controls Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-white">Fitness 体能与恢复分析</h1>
-          <p className="mt-0.5 text-xs text-slate-400">
-            融合 PMC 体能疲劳预测、周训练区间占比、全周期 MMP/能力雷达，以及 Garmin/ICU HRV、Body Battery 与睡眠分期。
-          </p>
+        <div className="flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
+          <button
+            onClick={() => setTab('load')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 ${
+              tab === 'load' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" /> 体能与负荷
+          </button>
+          <button
+            onClick={() => setTab('wellness')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 ${
+              tab === 'wellness' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <HeartPulse className="h-3.5 w-3.5" /> 健康与恢复
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
-            <button
-              onClick={() => setTab('load')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 ${
-                tab === 'load' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <Activity className="h-3.5 w-3.5" /> 体能与负荷
-            </button>
-            <button
-              onClick={() => setTab('wellness')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 ${
-                tab === 'wellness' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <HeartPulse className="h-3.5 w-3.5" /> 健康与恢复
-            </button>
-          </div>
 
           <div className="flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs font-mono">
             {[60, 90, 180, 365].map((d) => (

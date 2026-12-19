@@ -183,7 +183,7 @@ export function RoutePosterCanvas({ year, routes, totalDistanceKm, totalElevatio
     const url = canvas.toDataURL('image/png')
     const a = document.createElement('a')
     a.href = url
-    a.download = `Labolab_${year}_${mode}${transparentBg ? '_transparent' : ''}.png`
+    a.download = `LABOLAB_${year}_${mode}${transparentBg ? '_transparent' : ''}.png`
     a.click()
   }
 

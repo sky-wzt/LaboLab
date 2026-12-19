@@ -1,7 +1,7 @@
 {
   "name": "labolab-desktop",
   "productName": "Labolab",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Labolab — Your Cycling Data Laboratory",
   "author": "sky-wzt",
   "main": "main.cjs",
@@ -23,7 +23,7 @@
     "afterPack": "./after-pack.cjs",
     "compression": "maximum",
     "directories": {
-      "output": "E:/LaboLab-Releases/v0.1.6"
+      "output": "E:/LaboLab-Releases/v0.1.7"
     },
     "files": [
       "main.cjs",

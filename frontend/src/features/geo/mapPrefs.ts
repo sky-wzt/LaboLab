@@ -97,6 +97,7 @@ export interface GeoPageMemory {
   climbSort: string
   reportYear: number
   controlsOpen: boolean
+  drawerOpen: boolean
   selectedRouteId: number | null
   viewport: MapViewport | null
 }
@@ -111,6 +112,7 @@ export function loadGeoMemory(): GeoPageMemory {
     climbSort: 'vam',
     reportYear: new Date().getFullYear(),
     controlsOpen: false,
+    drawerOpen: true,
     selectedRouteId: null,
     viewport: null,
   }
@@ -153,6 +155,7 @@ export function loadGeoMemory(): GeoPageMemory {
           ? p.reportYear
           : defaults.reportYear,
       controlsOpen: typeof p.controlsOpen === 'boolean' ? p.controlsOpen : defaults.controlsOpen,
+      drawerOpen: typeof p.drawerOpen === 'boolean' ? p.drawerOpen : defaults.drawerOpen,
       selectedRouteId: typeof p.selectedRouteId === 'number' ? p.selectedRouteId : null,
       viewport,
     }

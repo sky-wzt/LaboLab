@@ -89,7 +89,7 @@ export function BootSplashOverlay({ visible, onFinish }: BootSplashOverlayProps)
     backdrop.style.opacity = '1'
     backdrop.style.transition = ''
 
-    const letters = ['L', 'a', 'b', 'o', 'L', 'a', 'b']
+    const letters = ['L', 'A', 'B', 'O', 'L', 'A', 'B']
     animArea.innerHTML = `
       <div id="laboTrackWrap" class="relative flex items-center" style="height: 88px;">
         <div id="laboWordRow" class="flex items-baseline font-black italic tracking-tight text-[42px] text-[#F4F6F9] pr-14 select-none">

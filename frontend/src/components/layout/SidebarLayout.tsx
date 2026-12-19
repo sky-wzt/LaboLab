@@ -12,11 +12,14 @@ import {
   Wrench,
   Settings,
   RefreshCw,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { BootSplashOverlay } from './BootSplashOverlay'
 
 const SYNC_RANGE_KEY = 'labolab_sync_range_days'
+const SIDEBAR_COLLAPSED_KEY = 'labolab_sidebar_collapsed_v1'
 const SYNC_RANGE_OPTIONS = [
   { days: 7, label: '7天' },
   { days: 30, label: '30天' },
@@ -24,33 +27,41 @@ const SYNC_RANGE_OPTIONS = [
   { days: 9999, label: '全部' },
 ] as const
 
-const NAV_GROUPS = [
-  {
-    label: '核心分析与规划',
-    items: [
-      { to: '/', label: 'Overview', cn: '总览', icon: LayoutDashboard, ready: true },
-      { to: '/calendar', label: 'Calendar', cn: '日历', icon: CalendarDays, ready: true },
-      { to: '/data', label: 'Data', cn: '数据', icon: Database, ready: true },
-      { to: '/fitness', label: 'Fitness', cn: '体能', icon: Activity, ready: true },
-      { to: '/geo', label: 'Map', cn: '地图', icon: Map, ready: true },
-    ],
-  },
-  {
-    label: '硬件实操与工具',
-    items: [
-      { to: '/trainer', label: 'Trainer', cn: '骑行台', icon: Bluetooth, ready: false },
-      { to: '/garage', label: 'Garage', cn: '车库', icon: Bike, ready: false },
-      { to: '/toolbox', label: 'Toolbox', cn: '工具箱', icon: Wrench, ready: false },
-    ],
-  },
-  {
-    label: '系统底座',
-    items: [{ to: '/settings', label: 'Settings', cn: '设置', icon: Settings, ready: true }],
-  },
+const PRIMARY_NAV_ITEMS = [
+  { to: '/', label: 'Overview', cn: '总览', icon: LayoutDashboard, ready: true },
+  { to: '/calendar', label: 'Calendar', cn: '日历', icon: CalendarDays, ready: true },
+  { to: '/data', label: 'Data', cn: '数据', icon: Database, ready: true },
+  { to: '/fitness', label: 'Fitness', cn: '体能', icon: Activity, ready: true },
+  { to: '/geo', label: 'Map', cn: '地图', icon: Map, ready: true },
+  { to: '/trainer', label: 'Trainer', cn: '骑行台', icon: Bluetooth, ready: false },
+  { to: '/garage', label: 'Garage', cn: '车库', icon: Bike, ready: false },
+  { to: '/toolbox', label: 'Toolbox', cn: '工具箱', icon: Wrench, ready: false },
 ]
+
+const BOTTOM_NAV_ITEMS = [{ to: '/settings', label: 'Settings', cn: '设置', icon: Settings, ready: true }]
 
 export function SidebarLayout() {
   const isDesktop = Boolean((window as any).labolabDesktop?.isDesktopApp)
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0')
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }
+
   const [showBootSplash, setShowBootSplash] = useState(() => {
     try {
       return sessionStorage.getItem('labolab_boot_played') !== '1'
@@ -113,6 +124,8 @@ export function SidebarLayout() {
     setShowBootSplash(false)
   }, [])
 
+  const currentRangeLabel = SYNC_RANGE_OPTIONS.find((o) => o.days === syncRangeDays)?.label ?? '90天'
+
   return (
     <div className="relative flex h-screen w-screen overflow-hidden bg-[#090b10] text-slate-100">
       <BootSplashOverlay visible={showBootSplash} onFinish={handleBootFinish} />
@@ -123,115 +136,207 @@ export function SidebarLayout() {
           style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
         />
       )}
-      <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800/80 bg-[#0d1118]">
+      <aside
+        className={`flex shrink-0 flex-col border-r border-slate-800/80 bg-[#0d1118] transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          collapsed ? 'w-16' : 'w-56'
+        }`}
+      >
         {/* Brand (full-height sidebar flush to top) */}
         <div
-          className="flex items-center gap-2.5 border-b border-slate-800/60 px-4 pt-5 pb-4"
+          className={`flex items-center border-b border-slate-800/60 pt-5 pb-4 ${
+            collapsed ? 'justify-center px-2' : 'px-4'
+          }`}
           style={isDesktop ? ({ WebkitAppRegion: 'drag' } as React.CSSProperties) : undefined}
         >
-          <img
-            id="labolab-sidebar-logo"
-            src="/logo.png"
-            alt="Labolab"
-            onDoubleClick={() => setShowBootSplash(true)}
-            title="双击重播开机动画"
-            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-            className="h-8 w-8 cursor-pointer rounded-lg ring-1 ring-cyan-400/30 transition-opacity duration-200"
-          />
-          <div>
-            <div className="text-sm font-semibold tracking-tight text-white">Labolab</div>
-            <div className="text-[10px] font-mono text-slate-400">v0.1.6 · Local Lab</div>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <img
+              id="labolab-sidebar-logo"
+              src="/logo.png"
+              alt="LABOLAB"
+              onDoubleClick={() => setShowBootSplash(true)}
+              title="双击重播开机动画"
+              style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+              className={`shrink-0 cursor-pointer ring-1 ring-cyan-400/30 transition-all duration-200 ${
+                collapsed ? 'h-9 w-9 rounded-xl' : 'h-8 w-8 rounded-lg'
+              }`}
+            />
+            {!collapsed && (
+              <div className="min-w-0">
+                <div className="truncate text-sm font-bold tracking-wider text-white">LABOLAB</div>
+                <div className="truncate text-[10px] font-mono text-slate-400">v0.1.7 · Local Lab</div>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Navigation */}
-        <nav className="flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.label}>
-              <div className="mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                {group.label}
-              </div>
-              <div className="space-y-0.5">
-                {group.items.map((item) => {
-                  const Icon = item.icon
-                  return (
-                    <NavLink
-                      key={item.to}
-                      to={item.to}
-                      end={item.to === '/'}
-                      className={({ isActive }) =>
-                        `group flex items-center justify-between rounded-md px-2.5 py-2 text-xs font-medium transition-colors ${
+        {/* Top Section: Primary Workspace Navigation */}
+        <nav className={`flex-1 overflow-y-auto py-3 ${collapsed ? 'px-2' : 'px-2.5'}`}>
+          <div className={collapsed ? 'flex flex-col items-center gap-2' : 'space-y-0.5'}>
+            {PRIMARY_NAV_ITEMS.map((item) => {
+              const Icon = item.icon
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.to === '/'}
+                  title={collapsed ? `${item.cn} · ${item.label}` : undefined}
+                  className={({ isActive }) =>
+                    collapsed
+                      ? `group relative flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
                           isActive
                             ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
                             : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
                         }`
-                      }
-                    >
-                      <span className="flex items-center gap-2.5">
+                      : `group flex items-center justify-between rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                          isActive
+                            ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
+                            : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
+                        }`
+                  }
+                >
+                  {collapsed ? (
+                    <Icon className="h-[19px] w-[19px]" />
+                  ) : (
+                    <>
+                      <span className="flex min-w-0 items-center gap-2.5">
                         <Icon className="h-4 w-4 shrink-0" />
-                        <span>{item.cn}</span>
-                        <span className="text-[10px] text-slate-500">{item.label}</span>
+                        <span className="truncate">{item.cn}</span>
+                        <span className="truncate text-[10px] font-normal tracking-wide text-slate-500">
+                          {item.label}
+                        </span>
                       </span>
                       {!item.ready && (
                         <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-mono text-slate-500">
                           v0.2
                         </span>
                       )}
-                    </NavLink>
-                  )
-                })}
-              </div>
-            </div>
-          ))}
+                    </>
+                  )}
+                </NavLink>
+              )
+            })}
+          </div>
         </nav>
 
-        {/* Global Cloud Sync Box */}
-        <div className="border-t border-slate-800/80 px-3 py-2.5 space-y-2">
-          <div className="grid grid-cols-4 gap-0.5 rounded-lg border border-slate-800 bg-[#090b10] p-0.5 text-[10px]">
-            {SYNC_RANGE_OPTIONS.map((opt) => (
+        {/* Bottom Section: Settings, Cloud Sync & Expand/Status */}
+        <div
+          className={`border-t border-slate-800/80 pt-2.5 pb-2 ${
+            collapsed ? 'flex flex-col items-center gap-2 px-2' : 'space-y-2.5 px-2.5'
+          }`}
+        >
+          <div className={collapsed ? 'flex flex-col items-center gap-2' : 'space-y-0.5'}>
+            {BOTTOM_NAV_ITEMS.map((item) => {
+              const Icon = item.icon
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  title={collapsed ? `${item.cn} · ${item.label}` : undefined}
+                  className={({ isActive }) =>
+                    collapsed
+                      ? `group flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
+                          isActive
+                            ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
+                            : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
+                        }`
+                      : `group flex items-center justify-between rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                          isActive
+                            ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
+                            : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
+                        }`
+                  }
+                >
+                  {collapsed ? (
+                    <Icon className="h-[19px] w-[19px]" />
+                  ) : (
+                    <span className="flex items-center gap-2.5">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span>{item.cn}</span>
+                      <span className="text-[10px] font-normal tracking-wide text-slate-500">{item.label}</span>
+                    </span>
+                  )}
+                </NavLink>
+              )
+            })}
+          </div>
+
+          {collapsed ? (
+            <button
+              type="button"
+              disabled={syncMut.isPending}
+              onClick={() => syncMut.mutate(syncRangeDays)}
+              title={
+                syncNotice
+                  ? syncNotice.text
+                  : `一键同步（当前范围：${currentRangeLabel}）`
+              }
+              className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30 transition hover:bg-cyan-500/25 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-[18px] w-[18px] ${syncMut.isPending ? 'animate-spin' : ''}`} />
+            </button>
+          ) : (
+            <div className="space-y-2 px-0.5">
+              <div className="grid grid-cols-4 gap-0.5 rounded-lg border border-slate-800 bg-[#090b10] p-0.5 text-[10px]">
+                {SYNC_RANGE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.days}
+                    type="button"
+                    disabled={syncMut.isPending}
+                    onClick={() => selectSyncRange(opt.days)}
+                    className={`rounded py-1 text-center transition ${
+                      syncRangeDays === opt.days
+                        ? 'bg-slate-800 font-medium text-cyan-300'
+                        : 'text-slate-500 hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
               <button
-                key={opt.days}
                 type="button"
                 disabled={syncMut.isPending}
-                onClick={() => selectSyncRange(opt.days)}
-                className={`rounded py-1 text-center transition ${
-                  syncRangeDays === opt.days
-                    ? 'bg-slate-800 font-medium text-cyan-300'
-                    : 'text-slate-500 hover:text-slate-200'
-                }`}
+                onClick={() => syncMut.mutate(syncRangeDays)}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-500/15 py-1.5 text-xs font-medium text-cyan-300 ring-1 ring-cyan-500/30 transition hover:bg-cyan-500/25 disabled:opacity-60"
               >
-                {opt.label}
+                <RefreshCw className={`h-3.5 w-3.5 ${syncMut.isPending ? 'animate-spin' : ''}`} />
+                {syncMut.isPending ? '同步中...' : '一键同步'}
               </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            disabled={syncMut.isPending}
-            onClick={() => syncMut.mutate(syncRangeDays)}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-500/15 py-1.5 text-xs font-medium text-cyan-300 ring-1 ring-cyan-500/30 transition hover:bg-cyan-500/25 disabled:opacity-60"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncMut.isPending ? 'animate-spin' : ''}`} />
-            {syncMut.isPending ? '同步中...' : '一键同步'}
-          </button>
-          {syncNotice && (
-            <div
-              className={`truncate text-[10px] ${syncNotice.ok ? 'text-emerald-300' : 'text-rose-300'}`}
-              title={syncNotice.text}
-            >
-              {syncNotice.text}
+              {syncNotice && (
+                <div
+                  className={`truncate text-[10px] ${syncNotice.ok ? 'text-emerald-300' : 'text-rose-300'}`}
+                  title={syncNotice.text}
+                >
+                  {syncNotice.text}
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        <div className="border-t border-slate-800/80 px-4 py-2.5 text-[11px] text-slate-500">
-          <div className="flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-emerald-400" />
-            <span>Local-First · 数据本地归档</span>
-          </div>
+        <div
+          className={`flex h-11 items-center border-t border-slate-800/60 text-[11px] text-slate-500 ${
+            collapsed ? 'justify-center px-2' : 'justify-between px-3'
+          }`}
+        >
+          {!collapsed && (
+            <div className="flex min-w-0 items-center gap-1.5 pl-1">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+              <span className="truncate">Local-First · 本地归档</span>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title={collapsed ? '展开侧边栏' : '收起侧边栏'}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800/60 hover:text-slate-100"
+          >
+            {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+          </button>
         </div>
       </aside>
 
-      <main className={`flex-1 overflow-y-auto bg-[#090b10] ${isDesktop ? 'pt-3' : ''}`}>
+      <main className={`min-w-0 flex-1 overflow-y-auto bg-[#090b10] ${isDesktop ? 'pt-3' : ''}`}>
         <Outlet />
       </main>
     </div>

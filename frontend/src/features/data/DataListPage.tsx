@@ -7,7 +7,6 @@ import {
   Trash2,
   AlertTriangle,
   CheckCircle2,
-  RefreshCw,
   Calendar,
   Cpu,
   Activity,
@@ -50,6 +49,7 @@ export function DataListPage() {
   const [device, setDevice] = useState(initFilters.device)
   const [search, setSearch] = useState('')
   const [uploadReport, setUploadReport] = useState<string | null>(null)
+  const [dragActive, setDragActive] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const qc = useQueryClient()
 
@@ -60,19 +60,6 @@ export function DataListPage() {
       // ignore
     }
   }, [sportType, year, device])
-
-  const icuSyncMut = useMutation({
-    mutationFn: () => api.syncIcuActivities(),
-    onSuccess: (r) => {
-      setUploadReport(
-        `Intervals.icu 同步完成：拉取 ${r.total_remote} 条，新增 ${r.ingested}，去重 ${r.duplicates}，跳过 ${r.skipped}`
-      )
-      qc.invalidateQueries({ queryKey: ['activities'] })
-      qc.invalidateQueries({ queryKey: ['overview'] })
-      qc.invalidateQueries({ queryKey: ['calendar'] })
-    },
-    onError: (e: any) => setUploadReport(`ICU 同步失败：${e.message}`),
-  })
 
   const { data, isLoading } = useQuery({
     queryKey: ['activities', sportType, year, device, search],
@@ -134,52 +121,53 @@ export function DataListPage() {
   }
 
   return (
-    <div className="mx-auto max-w-[1440px] space-y-5 p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-white">Data 数据中枢</h1>
-          <p className="mt-0.5 text-xs text-slate-400">
-            支持拖拽上传 .fit / .gpx 文件或直接丢入本地 inbox 目录自动入库。点击任意行进入单次骑行深度实验室。
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            disabled={icuSyncMut.isPending}
-            onClick={() => icuSyncMut.mutate()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-2 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-60"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${icuSyncMut.isPending ? 'animate-spin' : ''}`} />
-            {icuSyncMut.isPending ? '同步 ICU 中...' : '从 Intervals.icu 同步 .fit'}
-          </button>
-          <button
-            onClick={() => fileRef.current?.click()}
-            className="inline-flex items-center gap-2 rounded-lg bg-cyan-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
-          >
-            <Upload className="h-4 w-4" />
-            {uploadMut.isPending ? '解析中...' : '批量上传 .fit / .gpx'}
-          </button>
-        </div>
+    <div className="w-full space-y-5 p-6">
+      {/* Integrated click + drag-and-drop batch upload zone */}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => !uploadMut.isPending && fileRef.current?.click()}
+        onKeyDown={(e) => {
+          if ((e.key === 'Enter' || e.key === ' ') && !uploadMut.isPending) {
+            e.preventDefault()
+            fileRef.current?.click()
+          }
+        }}
+        onDragOver={(e) => {
+          e.preventDefault()
+          setDragActive(true)
+        }}
+        onDragLeave={() => setDragActive(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          setDragActive(false)
+          handleFiles(e.dataTransfer.files)
+        }}
+        className={`cursor-pointer rounded-xl border border-dashed px-4 py-3 text-center text-xs transition ${
+          dragActive
+            ? 'border-cyan-400 bg-cyan-500/10 text-cyan-200'
+            : 'border-slate-700 bg-[#0f131b] text-slate-400 hover:border-cyan-500/60 hover:bg-[#131924]'
+        }`}
+      >
         <input
           ref={fileRef}
           type="file"
           accept=".fit,.gpx"
           multiple
           className="hidden"
-          onChange={(e) => handleFiles(e.target.files)}
+          onChange={(e) => {
+            handleFiles(e.target.files)
+            e.target.value = ''
+          }}
         />
-      </div>
-
-      {/* Dropzone bar */}
-      <div
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault()
-          handleFiles(e.dataTransfer.files)
-        }}
-        className="rounded-xl border border-dashed border-slate-700 bg-[#0f131b] px-4 py-3 text-center text-xs text-slate-400 hover:border-cyan-500/60"
-      >
-        直接将码表/手表导出的 `.fit` 或 `.gpx` 文件拖拽至此区域自动解析归档
+        <div className="inline-flex items-center justify-center gap-2">
+          <Upload className="h-3.5 w-3.5 text-cyan-400" />
+          <span>
+            {uploadMut.isPending
+              ? '正在批量解析并归档 .fit / .gpx 文件...'
+              : '点击批量上传或直接将 .fit / .gpx 文件拖拽至此区域自动解析归档'}
+          </span>
+        </div>
         {uploadReport && (
           <div className="mt-1.5 flex items-center justify-center gap-1.5 text-emerald-300">
             <CheckCircle2 className="h-3.5 w-3.5" /> {uploadReport}

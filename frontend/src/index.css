@@ -3,10 +3,37 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    font-family:
+      "Inter Variable",
+      Inter,
+      "PingFang SC",
+      "HarmonyOS Sans SC",
+      "MiSans",
+      "Microsoft YaHei UI",
+      "Microsoft YaHei",
+      system-ui,
+      -apple-system,
+      "Segoe UI",
+      sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-synthesis: none;
+  }
+
   body {
     background-color: #090b10;
     color: #e2e8f0;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    letter-spacing: -0.005em;
+  }
+
+  .font-mono,
+  code,
+  pre {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "zero" 1, "ss01" 1;
   }
 }
 
@@ -30,36 +57,43 @@
   background: #334155;
 }
 
-/* City-Map.cn Inspired Urban Fabric Art Color Grading for Gaode Tiles */
+/* High-Readability Urban Fabric Color Grading for Gaode Tiles */
 .citymap-black-gold {
-  filter: invert(100%) sepia(42%) saturate(155%) hue-rotate(155deg) brightness(64%) contrast(120%);
+  filter: invert(100%) hue-rotate(180deg) sepia(24%) saturate(95%) brightness(82%) contrast(106%);
 }
 .citymap-noir {
-  filter: grayscale(100%) invert(100%) brightness(70%) contrast(136%);
+  filter: grayscale(100%) invert(100%) brightness(86%) contrast(112%);
 }
 .citymap-nordic {
-  filter: grayscale(100%) brightness(103%) contrast(92%);
+  filter: grayscale(85%) brightness(101%) contrast(104%);
 }
 .citymap-river {
-  filter: invert(100%) sepia(58%) saturate(215%) hue-rotate(182deg) brightness(66%) contrast(116%);
+  filter: invert(100%) hue-rotate(192deg) saturate(115%) brightness(82%) contrast(108%);
 }
 .citymap-parchment {
-  filter: sepia(34%) saturate(85%) brightness(97%) contrast(94%) hue-rotate(-6deg);
+  filter: sepia(22%) saturate(78%) brightness(98%) contrast(105%);
+}
+.gaode-sat-tiles {
+  filter: brightness(76%) contrast(108%) saturate(92%);
+}
+.gaode-sat-labels {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
 }
 .gaode-dark-tiles {
-  filter: invert(100%) hue-rotate(180deg) brightness(80%) contrast(96%) saturate(65%);
+  filter: invert(100%) hue-rotate(180deg) brightness(84%) contrast(104%) saturate(70%);
 }
 .strava-map-tooltip {
-  background: rgba(15, 16, 20, 0.92) !important;
-  border: 1px solid rgba(252, 76, 2, 0.45) !important;
-  color: #f8fafc !important;
+  background: rgba(255, 255, 255, 0.96) !important;
+  border: 1px solid rgba(252, 76, 2, 0.35) !important;
+  color: #18181b !important;
   border-radius: 8px !important;
   padding: 4px 10px !important;
   font-size: 11px !important;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45) !important;
+  font-weight: 500 !important;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14) !important;
 }
 .strava-map-tooltip::before {
-  border-top-color: rgba(15, 16, 20, 0.92) !important;
+  border-top-color: rgba(255, 255, 255, 0.96) !important;
 }
 @keyframes stravaRouteFlow {
   from {
@@ -138,4 +172,215 @@
 @keyframes laboWordFadeOut {
   0%   { opacity: 1; transform: translateX(0) scale(1); }
   100% { opacity: 0; transform: translateX(-18px) scale(0.92); }
+}
+
+/* ==========================================================================
+   Strava Warm-Light Theme System (Default Light Canvas + Strava Orange)
+   ========================================================================== */
+html.theme-strava-light,
+html.theme-strava-light body {
+  background-color: #f7f7fa !important;
+  color: #18181b !important;
+  color-scheme: light;
+}
+
+html.theme-strava-light ::-webkit-scrollbar-track {
+  background: #f4f4f6;
+}
+html.theme-strava-light ::-webkit-scrollbar-thumb {
+  background: #d4d4d8;
+}
+html.theme-strava-light ::-webkit-scrollbar-thumb:hover {
+  background: #a1a1aa;
+}
+
+/* Canvas & Surfaces */
+html.theme-strava-light .bg-\[\#090b10\] {
+  background-color: #f7f7fa !important;
+}
+html.theme-strava-light .bg-\[\#0d1118\],
+html.theme-strava-light .bg-\[\#0f131b\],
+html.theme-strava-light .bg-\[\#0f131b\]\/95,
+html.theme-strava-light .bg-\[\#0b0e14\]\/95,
+html.theme-strava-light .bg-\[\#090b10\]\/95,
+html.theme-strava-light .bg-\[\#090b10\]\/90,
+html.theme-strava-light .bg-\[\#07090e\]\/95 {
+  background-color: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+html.theme-strava-light .bg-\[\#0b0e14\]\/95,
+html.theme-strava-light .bg-\[\#0f131b\]\/95,
+html.theme-strava-light .bg-\[\#090b10\]\/95 {
+  background-color: rgba(255, 255, 255, 0.96) !important;
+  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.10);
+}
+html.theme-strava-light .bg-\[\#141923\],
+html.theme-strava-light .bg-\[\#11151e\],
+html.theme-strava-light .bg-\[\#111621\]\/90,
+html.theme-strava-light .bg-\[\#121722\],
+html.theme-strava-light .bg-\[\#161b26\],
+html.theme-strava-light .bg-slate-900,
+html.theme-strava-light .bg-slate-900\/80,
+html.theme-strava-light .bg-slate-900\/60,
+html.theme-strava-light .bg-slate-800 {
+  background-color: #f3f4f6 !important;
+}
+html.theme-strava-light .hover\:bg-\[\#131924\]:hover,
+html.theme-strava-light .hover\:bg-\[\#151c2a\]:hover,
+html.theme-strava-light .hover\:bg-\[\#161d2b\]:hover,
+html.theme-strava-light .hover\:bg-slate-800:hover,
+html.theme-strava-light .hover\:bg-slate-800\/60:hover,
+html.theme-strava-light .hover\:bg-slate-800\/80:hover,
+html.theme-strava-light .hover\:bg-slate-800\/30:hover {
+  background-color: #eceef2 !important;
+}
+
+/* Borders & Dividers */
+html.theme-strava-light .border-slate-800,
+html.theme-strava-light .border-slate-800\/80,
+html.theme-strava-light .border-slate-800\/90,
+html.theme-strava-light .border-slate-800\/60,
+html.theme-strava-light .border-slate-700,
+html.theme-strava-light .border-slate-700\/80,
+html.theme-strava-light .border-slate-700\/85,
+html.theme-strava-light .border-slate-700\/90 {
+  border-color: #e4e4e7 !important;
+}
+html.theme-strava-light .divide-slate-800 > :not([hidden]) ~ :not([hidden]),
+html.theme-strava-light .divide-slate-800\/60 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #ededf0 !important;
+}
+html.theme-strava-light .hover\:border-slate-500:hover,
+html.theme-strava-light .hover\:border-slate-600:hover {
+  border-color: #cbd5e1 !important;
+}
+
+/* Typography Hierarchy */
+html.theme-strava-light .text-white {
+  color: #18181b !important;
+}
+html.theme-strava-light .text-slate-100,
+html.theme-strava-light .text-slate-200 {
+  color: #27272a !important;
+}
+html.theme-strava-light .text-slate-300 {
+  color: #3f3f46 !important;
+}
+html.theme-strava-light .text-slate-400 {
+  color: #6d6d78 !important;
+}
+html.theme-strava-light .text-slate-500 {
+  color: #71717a !important;
+}
+html.theme-strava-light .hover\:text-white:hover,
+html.theme-strava-light .hover\:text-slate-100:hover,
+html.theme-strava-light .hover\:text-slate-200:hover,
+html.theme-strava-light .group:hover .group-hover\:text-white {
+  color: #18181b !important;
+}
+
+/* Primary Brand Accent: Strava Orange (#FC4C02) */
+html.theme-strava-light .text-cyan-300,
+html.theme-strava-light .text-cyan-400,
+html.theme-strava-light .text-cyan-200 {
+  color: #fc4c02 !important;
+}
+html.theme-strava-light .hover\:text-cyan-300:hover {
+  color: #e04300 !important;
+}
+html.theme-strava-light .bg-cyan-500 {
+  background-color: #fc4c02 !important;
+  color: #ffffff !important;
+}
+html.theme-strava-light .bg-cyan-500.text-slate-950,
+html.theme-strava-light .bg-cyan-500 .text-slate-950 {
+  color: #ffffff !important;
+}
+html.theme-strava-light .hover\:bg-cyan-400:hover,
+html.theme-strava-light .bg-cyan-500:hover {
+  background-color: #e04300 !important;
+}
+html.theme-strava-light .bg-cyan-500\/10,
+html.theme-strava-light .bg-cyan-500\/15,
+html.theme-strava-light .bg-cyan-500\/20 {
+  background-color: rgba(252, 76, 2, 0.10) !important;
+}
+html.theme-strava-light .hover\:bg-cyan-500\/25:hover,
+html.theme-strava-light .hover\:bg-cyan-500\/30:hover {
+  background-color: rgba(252, 76, 2, 0.16) !important;
+}
+html.theme-strava-light .border-cyan-500\/30,
+html.theme-strava-light .border-cyan-500\/40,
+html.theme-strava-light .border-cyan-500\/50,
+html.theme-strava-light .border-cyan-500\/60,
+html.theme-strava-light .border-cyan-400,
+html.theme-strava-light .hover\:border-cyan-500\/60:hover,
+html.theme-strava-light .focus\:border-cyan-400:focus,
+html.theme-strava-light .focus\:border-cyan-400\/70:focus,
+html.theme-strava-light .focus\:border-cyan-500\/50:focus {
+  border-color: rgba(252, 76, 2, 0.45) !important;
+}
+html.theme-strava-light .ring-cyan-500\/30,
+html.theme-strava-light .ring-cyan-400\/30,
+html.theme-strava-light .ring-cyan-400\/50 {
+  --tw-ring-color: rgba(252, 76, 2, 0.28) !important;
+}
+
+/* High-Contrast Semantic Accents on Light Canvas */
+html.theme-strava-light .text-emerald-300,
+html.theme-strava-light .text-emerald-400 {
+  color: #059669 !important;
+}
+html.theme-strava-light .bg-emerald-500\/15,
+html.theme-strava-light .bg-emerald-500\/20 {
+  background-color: rgba(5, 150, 105, 0.11) !important;
+}
+html.theme-strava-light .text-amber-200,
+html.theme-strava-light .text-amber-300,
+html.theme-strava-light .text-amber-400 {
+  color: #c2410c !important;
+}
+html.theme-strava-light .bg-amber-500\/10,
+html.theme-strava-light .bg-amber-500\/15,
+html.theme-strava-light .bg-amber-500\/20 {
+  background-color: rgba(252, 76, 2, 0.10) !important;
+}
+html.theme-strava-light .border-amber-400,
+html.theme-strava-light .border-amber-400\/60,
+html.theme-strava-light .border-amber-400\/80,
+html.theme-strava-light .border-amber-500\/40,
+html.theme-strava-light .border-amber-500\/50,
+html.theme-strava-light .border-amber-500\/60 {
+  border-color: rgba(252, 76, 2, 0.45) !important;
+}
+html.theme-strava-light .text-orange-300 {
+  color: #ea580c !important;
+}
+html.theme-strava-light .bg-orange-500\/20 {
+  background-color: rgba(252, 76, 2, 0.12) !important;
+}
+html.theme-strava-light .text-rose-300,
+html.theme-strava-light .text-rose-400 {
+  color: #e11d48 !important;
+}
+html.theme-strava-light .text-violet-300,
+html.theme-strava-light .text-purple-300 {
+  color: #7c3aed !important;
+}
+
+/* Native form selects & options in light mode */
+html.theme-strava-light option {
+  background-color: #ffffff !important;
+  color: #18181b !important;
+}
+
+/* Preserve Boot Splash Dark Mica Canvas */
+html.theme-strava-light .labo-mica-dark {
+  background:
+    radial-gradient(circle at 14% 12%, rgba(56, 66, 82, 0.34) 0%, transparent 48%),
+    radial-gradient(circle at 88% 85%, rgba(36, 40, 50, 0.42) 0%, transparent 52%),
+    linear-gradient(145deg, #111317 0%, #090a0d 100%) !important;
+}
+html.theme-strava-light .labo-mica-dark .text-\[\#F4F6F9\] {
+  color: #f4f6f9 !important;
 }

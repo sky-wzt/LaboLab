@@ -245,13 +245,13 @@ async function createWindow() {
     height: 900,
     minWidth: 1080,
     minHeight: 700,
-    title: 'Labolab',
-    backgroundColor: '#090b10',
+    title: 'LABOLAB',
+    backgroundColor: '#f7f7fa',
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: '#090b10',
-      symbolColor: '#94a3b8',
+      color: '#f7f7fa',
+      symbolColor: '#3f3f46',
       height: 32,
     },
     webPreferences: {

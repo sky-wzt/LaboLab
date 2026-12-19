@@ -213,92 +213,26 @@ export function CalendarPage() {
   return (
     <div className="flex h-full overflow-hidden">
       {/* Main Calendar Area */}
-      <div className="flex flex-1 flex-col overflow-hidden p-5">
-        {/* Toolbar */}
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <h1 className="text-xl font-semibold text-white">Calendar 训练日历</h1>
-            <div className="flex items-center rounded-lg border border-slate-800 bg-[#0f131b]">
-              <button onClick={() => shiftPeriod(-1)} className="p-1.5 text-slate-400 hover:text-white">
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <span className="px-3 font-mono text-xs font-medium text-slate-200">
-                {cursorDate.getFullYear()} 年 {cursorDate.getMonth() + 1} 月
-              </span>
-              <button onClick={() => shiftPeriod(1)} className="p-1.5 text-slate-400 hover:text-white">
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
-            <button
-              onClick={() => setCursorDate(new Date())}
-              className="rounded-lg border border-slate-800 bg-[#0f131b] px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
-            >
-              今天
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden p-5">
+        {/* Minimal Date Navigation Bar */}
+        <div className="mb-3 flex items-center gap-2.5">
+          <div className="flex items-center rounded-lg border border-slate-800 bg-[#0f131b]">
+            <button onClick={() => shiftPeriod(-1)} className="p-1.5 text-slate-400 hover:text-white">
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span className="px-3 font-mono text-xs font-medium text-slate-200">
+              {cursorDate.getFullYear()} 年 {cursorDate.getMonth() + 1} 月
+            </span>
+            <button onClick={() => shiftPeriod(1)} className="p-1.5 text-slate-400 hover:text-white">
+              <ChevronRight className="h-4 w-4" />
             </button>
           </div>
-
-          <div className="flex items-center gap-2">
-            <div className="flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
-              <button
-                onClick={() => setViewMode('month')}
-                className={`rounded-md px-2.5 py-1 ${viewMode === 'month' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
-              >
-                月视图
-              </button>
-              <button
-                onClick={() => setViewMode('week')}
-                className={`rounded-md px-2.5 py-1 ${viewMode === 'week' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
-              >
-                周视图
-              </button>
-            </div>
-
-            <div className="flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
-              <button
-                onClick={() => setSportScope('cycling')}
-                className={`rounded-md px-2 py-1 ${sportScope === 'cycling' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'}`}
-              >
-                仅骑行
-              </button>
-              <button
-                onClick={() => setSportScope('all')}
-                className={`rounded-md px-2 py-1 ${sportScope === 'all' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'}`}
-              >
-                全运动
-              </button>
-            </div>
-
-            <button
-              disabled={syncIcuCalMut.isPending}
-              onClick={() => syncIcuCalMut.mutate()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5 text-xs text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-60"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncIcuCalMut.isPending ? 'animate-spin' : ''}`} />
-              同步 ICU 日历
-            </button>
-
-            <button
-              onClick={() => {
-                setBuilderEditItem(null)
-                setBuilderTargetDate(todayIso)
-                setBuilderOpen(true)
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
-            >
-              <Plus className="h-3.5 w-3.5" /> 新建课表
-            </button>
-
-            <button
-              onClick={() => setShowLibrary((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
-                showLibrary
-                  ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
-                  : 'border-slate-800 bg-[#0f131b] text-slate-400'
-              }`}
-            >
-              <Library className="h-3.5 w-3.5" /> 课表库
-            </button>
-          </div>
+          <button
+            onClick={() => setCursorDate(new Date())}
+            className="rounded-lg border border-slate-800 bg-[#0f131b] px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
+          >
+            今天
+          </button>
         </div>
 
         {/* Calendar Grid Header */}
@@ -547,51 +481,136 @@ export function CalendarPage() {
         </div>
       </div>
 
-      {/* Right Workout Library Drawer */}
-      {showLibrary && (
-        <aside className="flex w-72 shrink-0 flex-col border-l border-slate-800/80 bg-[#0d1118] p-4">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-semibold text-white">课表模板库 ({workouts?.length ?? 0})</span>
-            <span className="text-[10px] text-slate-500">拖拽至左侧日期</span>
+      {/* Right Calendar Controls & Workout Library Sidebar */}
+      <aside className="flex w-64 shrink-0 flex-col border-l border-slate-800/80 bg-[#0d1118] p-4">
+        <div className="space-y-2.5">
+          {/* View Mode */}
+          <div className="grid grid-cols-2 rounded-lg border border-slate-800 bg-[#090b10] p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode('month')}
+              className={`rounded-md py-1.5 text-center font-medium transition ${
+                viewMode === 'month' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              月视图
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('week')}
+              className={`rounded-md py-1.5 text-center font-medium transition ${
+                viewMode === 'week' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              周视图
+            </button>
           </div>
-          <input
-            type="text"
-            placeholder="搜索经典课表..."
-            value={libSearch}
-            onChange={(e) => setLibSearch(e.target.value)}
-            className="mb-3 rounded-lg border border-slate-800 bg-[#090b10] px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
-          />
-          <div className="flex-1 space-y-2 overflow-y-auto pr-1">
-            {workouts?.map((w) => (
-              <div
-                key={w.id}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData(
-                    'application/json',
-                    JSON.stringify({ kind: 'workout_template', template: w })
-                  )
-                }}
-                className="cursor-grab rounded-lg border border-slate-800 bg-[#121722] p-2.5 transition hover:border-cyan-500/50"
-              >
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="truncate font-medium text-slate-100">{w.title}</span>
-                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] uppercase text-slate-400">
-                    {w.category}
-                  </span>
-                </div>
-                <div className="my-1.5">
-                  <WorkoutChartSvg stepsDoc={w.steps} height={26} />
-                </div>
-                <div className="flex items-center justify-between font-mono text-[10px] text-slate-400">
-                  <span>{formatDuration(w.duration_sec)}</span>
-                  <span className="text-amber-300">~{Math.round(w.estimated_tss)} TSS</span>
-                </div>
-              </div>
-            ))}
+
+          {/* Sport Scope */}
+          <div className="grid grid-cols-2 rounded-lg border border-slate-800 bg-[#090b10] p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setSportScope('cycling')}
+              className={`rounded-md py-1.5 text-center font-medium transition ${
+                sportScope === 'cycling' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              仅骑行
+            </button>
+            <button
+              type="button"
+              onClick={() => setSportScope('all')}
+              className={`rounded-md py-1.5 text-center font-medium transition ${
+                sportScope === 'all' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              全运动
+            </button>
           </div>
-        </aside>
-      )}
+
+          {/* Primary Actions */}
+          <button
+            type="button"
+            onClick={() => {
+              setBuilderEditItem(null)
+              setBuilderTargetDate(todayIso)
+              setBuilderOpen(true)
+            }}
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-500 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400"
+          >
+            <Plus className="h-3.5 w-3.5" /> 新建课表
+          </button>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              disabled={syncIcuCalMut.isPending}
+              onClick={() => syncIcuCalMut.mutate()}
+              className="inline-flex items-center justify-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 py-1.5 text-[11px] font-medium text-cyan-300 transition hover:bg-cyan-500/20 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3 w-3 ${syncIcuCalMut.isPending ? 'animate-spin' : ''}`} />
+              同步 ICU
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowLibrary((v) => !v)}
+              className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[11px] font-medium transition ${
+                showLibrary
+                  ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                  : 'border-slate-800 bg-[#0f131b] text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Library className="h-3 w-3" /> 课表库
+            </button>
+          </div>
+        </div>
+
+        {/* Collapsible Workout Library Section */}
+        {showLibrary && (
+          <div className="mt-4 flex min-h-0 flex-1 flex-col border-t border-slate-800/80 pt-3">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold text-white">课表模板库 ({workouts?.length ?? 0})</span>
+              <span className="text-[10px] text-slate-500">拖拽至左侧</span>
+            </div>
+            <input
+              type="text"
+              placeholder="搜索经典课表..."
+              value={libSearch}
+              onChange={(e) => setLibSearch(e.target.value)}
+              className="mb-2.5 rounded-lg border border-slate-800 bg-[#090b10] px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+            />
+            <div className="flex-1 space-y-2 overflow-y-auto pr-1">
+              {workouts?.map((w) => (
+                <div
+                  key={w.id}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(
+                      'application/json',
+                      JSON.stringify({ kind: 'workout_template', template: w })
+                    )
+                  }}
+                  className="cursor-grab rounded-lg border border-slate-800 bg-[#121722] p-2.5 transition hover:border-cyan-500/50"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate font-medium text-slate-100">{w.title}</span>
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] uppercase text-slate-400">
+                      {w.category}
+                    </span>
+                  </div>
+                  <div className="my-1.5">
+                    <WorkoutChartSvg stepsDoc={w.steps} height={26} />
+                  </div>
+                  <div className="flex items-center justify-between font-mono text-[10px] text-slate-400">
+                    <span>{formatDuration(w.duration_sec)}</span>
+                    <span className="text-amber-300">~{Math.round(w.estimated_tss)} TSS</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </aside>
 
       {/* Selected Item Drawer Modal */}
       {selectedItem && (
