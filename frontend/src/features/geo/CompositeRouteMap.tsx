@@ -728,6 +728,25 @@ export function CompositeRouteMap({
     mapRef.current?.zoomOut()
   }, [zoomOutSignal])
 
+  // Auto invalidateSize & redraw heatmap when container resizes (e.g. fullscreen toggle)
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    let raf = 0
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => {
+        mapRef.current?.invalidateSize()
+        drawHeatmapCanvas.current()
+      })
+    })
+    ro.observe(el)
+    return () => {
+      cancelAnimationFrame(raf)
+      ro.disconnect()
+    }
+  }, [])
+
   return (
     <div className={`relative w-full ${fullHeight ? 'h-full' : ''}`}>
       <div

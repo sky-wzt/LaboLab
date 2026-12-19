@@ -17,6 +17,8 @@ import {
   Search,
   SlidersHorizontal,
   X,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
@@ -130,6 +132,19 @@ export function GeoPage() {
   const [resetSig, setResetSig] = useState(0)
   const [zoomInSig, setZoomInSig] = useState(0)
   const [zoomOutSig, setZoomOutSig] = useState(0)
+  const [mapFullscreen, setMapFullscreen] = useState(false)
+  const [posterFullscreen, setPosterFullscreen] = useState(false)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMapFullscreen(false)
+        setPosterFullscreen(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   useEffect(() => {
     saveMapPrefs({ mapStyle, showLabels, renderMode, heatScheme, heatIntensity, lineOpacity })
@@ -249,7 +264,13 @@ export function GeoPage() {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* Map Area */}
           <div className="lg:col-span-9">
-            <div className="relative h-[calc(100vh-96px)] min-h-[560px] overflow-hidden rounded-xl border border-slate-800/80 bg-[#0a0907]">
+            <div
+              className={
+                mapFullscreen
+                  ? 'fixed inset-0 z-50 overflow-hidden bg-[#0a0907]'
+                  : 'relative h-[calc(100vh-96px)] min-h-[560px] overflow-hidden rounded-xl border border-slate-800/80 bg-[#0a0907]'
+              }
+            >
               <CompositeRouteMap
                 routes={compositeRoutes}
                 mapStyle={mapStyle}
@@ -338,8 +359,12 @@ export function GeoPage() {
                 )}
               </div>
 
-              {/* Top-right zoom & recenter controls */}
-              <div className="absolute right-3 top-3 z-[420] flex flex-col gap-1 rounded-xl border border-slate-700/80 bg-[#090b10]/85 p-1 backdrop-blur">
+              {/* Top-right zoom, recenter & fullscreen controls */}
+              <div
+                className={`absolute right-3 z-[420] flex flex-col gap-1 rounded-xl border border-slate-700/80 bg-[#090b10]/85 p-1 backdrop-blur ${
+                  mapFullscreen ? 'top-10' : 'top-3'
+                }`}
+              >
                 <button
                   onClick={() => setZoomInSig((n) => n + 1)}
                   className="rounded-lg p-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
@@ -363,6 +388,18 @@ export function GeoPage() {
                   title="回到全历史轨迹视野"
                 >
                   <Crosshair className="h-3.5 w-3.5" />
+                </button>
+                <div className="my-0.5 border-t border-slate-800" />
+                <button
+                  onClick={() => setMapFullscreen((v) => !v)}
+                  className={`rounded-lg p-1.5 transition ${
+                    mapFullscreen
+                      ? 'bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500/30'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }`}
+                  title={mapFullscreen ? '退出全屏 (ESC)' : '全屏查看热力地图'}
+                >
+                  {mapFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
                 </button>
               </div>
 
@@ -718,14 +755,43 @@ export function GeoPage() {
           </div>
 
           {/* Interactive Annual Art Poster & Route Matrix Studio */}
-          <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4">
-            <div className="mb-3 text-sm font-semibold text-white">年度轨迹艺术海报与矩阵工坊</div>
-            <RoutePosterCanvas
-              year={reportYear}
-              routes={annualData?.routes || []}
-              totalDistanceKm={annualData?.summary?.distance_km ?? 0}
-              totalElevationM={annualData?.summary?.elevation_m ?? 0}
-            />
+          <div
+            className={
+              posterFullscreen
+                ? 'fixed inset-0 z-50 overflow-y-auto bg-[#07090e]/98 px-6 pb-6 pt-10 backdrop-blur'
+                : 'rounded-xl border border-slate-800/80 bg-[#0f131b] p-4'
+            }
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="text-sm font-semibold text-white">年度轨迹艺术海报与矩阵工坊</div>
+              <button
+                onClick={() => setPosterFullscreen((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                  posterFullscreen
+                    ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500/30'
+                    : 'border-slate-700 bg-[#141923] text-slate-300 hover:border-cyan-400 hover:text-white'
+                }`}
+                title={posterFullscreen ? '退出全屏 (ESC)' : '全屏查看与导出艺术海报'}
+              >
+                {posterFullscreen ? (
+                  <>
+                    <Minimize2 className="h-3.5 w-3.5" /> 退出全屏 (ESC)
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="h-3.5 w-3.5" /> 全屏工坊
+                  </>
+                )}
+              </button>
+            </div>
+            <div className={posterFullscreen ? 'mx-auto max-w-[1400px]' : ''}>
+              <RoutePosterCanvas
+                year={reportYear}
+                routes={annualData?.routes || []}
+                totalDistanceKm={annualData?.summary?.distance_km ?? 0}
+                totalElevationM={annualData?.summary?.elevation_m ?? 0}
+              />
+            </div>
           </div>
         </div>
       )}
