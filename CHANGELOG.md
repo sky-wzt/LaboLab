@@ -2,6 +2,18 @@
 
 All notable changes to **Labolab** are documented in this file.
 
+## [0.1.6] - 2026-12-20
+
+### Added
+- **迈金 Magene（顽鹿运动 `u.onelap.cn`）原生 `.fit` 直连同步**：支持账号密码直连（新版 OTM 签名 API + Base64 `fit_content` 原文件下载）与网页 Cookie 双模式，AES-256-GCM 本地加密保存，`external_magene_id` + SHA-256 双重去重，已接入全局一键同步。
+- **应用内版本更新说明**：在「设置 → 软件更新与诊断」自动渲染远程新版本发布说明，并内置离线版本更新日志（`v0.1.1` ~ `v0.1.6`）。
+
+### Changed
+- **设置页手风琴单开重构**：5 大设置分组改为手风琴单开模式并记住展开状态；「云端同步」下 Garmin Connect / Intervals.icu / iGPSPORT / 迈金 Magene 各自独立成行（仅保留图标 + 名称 + 连接状态），点开单行即配。
+- **全局常驻一键同步**：将「一键同步」从总览页移至左侧边栏底部全局常驻，并与设置页统一为 `7天 / 30天 / 90天 / 全部` 范围切换（共用记忆）。
+
+---
+
 ## [0.1.5] - 2026-12-19
 
 ### Added

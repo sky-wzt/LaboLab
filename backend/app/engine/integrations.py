@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import hashlib
 import json
 import tempfile
 import time
@@ -91,6 +92,7 @@ def get_integration_status(db: Database) -> dict[str, Any]:
     g = load_credentials(db, "garmin") or {}
     i = load_credentials(db, "icu") or {}
     igp = load_credentials(db, "igpsport") or {}
+    mg = load_credentials(db, "magene") or {}
     with db.connect() as conn:
         states = {
             r["provider"]: dict(r)
@@ -113,6 +115,12 @@ def get_integration_status(db: Database) -> dict[str, Any]:
             "auth_mode": igp.get("auth_mode", "password"),
             "username": igp.get("username", ""),
             "sync_state": states.get("igpsport"),
+        },
+        "magene": {
+            "configured": bool(mg.get("cookie") or (mg.get("username") and mg.get("password"))),
+            "auth_mode": mg.get("auth_mode", "password"),
+            "username": mg.get("username", ""),
+            "sync_state": states.get("magene"),
         },
     }
 
@@ -1018,4 +1026,429 @@ def run_unified_sync(
             report["errors"].append(f"iGPSPORT: {exc}")
             _update_sync_state(db, "igpsport", "error", str(exc))
 
+    # 4. Magene / OneLap (顽鹿运动 direct native .fit download, SHA-256 deduplicated)
+    mg_creds = load_credentials(db, "magene")
+    if mg_creds and (mg_creds.get("cookie") or (mg_creds.get("username") and mg_creds.get("password"))):
+        try:
+            report["magene_activities"] = sync_magene_activities(
+                db, oldest=oldest_act, newest=newest_s
+            )
+            _update_sync_state(db, "magene", "healthy", None)
+        except Exception as exc:
+            report["errors"].append(f"Magene: {exc}")
+            _update_sync_state(db, "magene", "error", str(exc))
+
     return report
+
+
+# ---------------- Magene / OneLap (顽鹿运动) Native .fit Client ----------------
+
+
+class MageneClient:
+    """Magene / OneLap (顽鹿运动 u.onelap.cn) native .fit direct sync client.
+
+    Uses OneLap's current signed OTM web API:
+      - POST https://u.onelap.cn/api/otm/ride_record/list
+      - GET  https://u.onelap.cn/api/otm/ride_record/analysis/{record_id}
+      - GET  https://u.onelap.cn/api/otm/ride_record/analysis/fit_content/{fit_key}
+
+    Supports two auth modes (stored encrypted in LocalVault):
+      1. 'password': account + password login via www.onelap.cn/api/login (MD5 password)
+      2. 'cookie': direct browser Cookie (or Authorization token) copied from u.onelap.cn
+    """
+
+    LOGIN_URL = "https://u.onelap.cn/api/login"
+    LIST_URL = "https://u.onelap.cn/api/otm/ride_record/list"
+    DETAIL_URL = "https://u.onelap.cn/api/otm/ride_record/analysis/{record_id}"
+    DOWNLOAD_URL = "https://u.onelap.cn/api/otm/ride_record/analysis/fit_content/{fit_key}"
+    SIGN_KEY = "fe9f8382418fcdeb136461cac6acae7b"
+
+    def __init__(self, db: Database, creds: dict[str, Any]) -> None:
+        self.db = db
+        self.creds = dict(creds)
+        self.auth_mode = str(creds.get("auth_mode") or "password")
+        self.username = str(creds.get("username") or "").strip()
+        self.password = str(creds.get("password") or "")
+        self.manual_cookie = str(creds.get("cookie") or "").strip()
+        self.cached_cookie: str = str(creds.get("cached_cookie") or "").strip()
+        self.cookie_expires_at: float = float(creds.get("cookie_expires_at") or 0.0)
+
+    def _sign_headers(self, params: dict[str, Any] | None = None) -> dict[str, str]:
+        import secrets
+        import string
+
+        alphabet = string.ascii_letters + string.digits
+        nonce = "".join(secrets.choice(alphabet) for _ in range(16))
+        timestamp = str(int(time.time()))
+        merged: dict[str, Any] = {}
+        for k, v in (params or {}).items():
+            if v == "" or v is None:
+                continue
+            if isinstance(v, (dict, list)):
+                merged[k] = json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+            else:
+                merged[k] = v
+        merged["nonce"] = nonce
+        merged["timestamp"] = timestamp
+        parts = [f"{k}={merged[k]}" for k in sorted(merged.keys())]
+        raw_str = "&".join(parts) + f"&key={self.SIGN_KEY}"
+        sign = hashlib.md5(raw_str.encode("utf-8")).hexdigest()
+        return {"nonce": nonce, "timestamp": timestamp, "sign": sign}
+
+    def _base_headers(self, auth_str: str | None = None, extra: dict[str, str] | None = None) -> dict[str, str]:
+        h = {
+            "Accept": "application/json, text/plain, */*",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Referer": "https://u.onelap.cn/recordPage",
+            "Origin": "https://u.onelap.cn",
+        }
+        if auth_str:
+            # Support stored JSON {"token": "...", "cookie": "..."} or raw Cookie / Bearer string
+            if auth_str.startswith("{"):
+                try:
+                    parsed = json.loads(auth_str)
+                    if parsed.get("token"):
+                        h["Authorization"] = str(parsed["token"])
+                    if parsed.get("cookie"):
+                        h["Cookie"] = str(parsed["cookie"])
+                except Exception:
+                    h["Cookie"] = auth_str
+            elif auth_str.lower().startswith("bearer ") or ("=" not in auth_str and "." in auth_str):
+                h["Authorization"] = auth_str
+            else:
+                h["Cookie"] = auth_str
+        if extra:
+            h.update(extra)
+        return h
+
+    def get_session_cookie(self, force_refresh: bool = False) -> str:
+        if self.auth_mode == "cookie" or (self.manual_cookie and not self.password):
+            if not self.manual_cookie:
+                raise ValueError("未配置迈金（顽鹿运动）网页 Cookie / Token")
+            return self.manual_cookie
+
+        now = time.time()
+        if (
+            not force_refresh
+            and self.cached_cookie
+            and self.cached_cookie.startswith("{")
+            and now < self.cookie_expires_at - 300
+        ):
+            return self.cached_cookie
+
+        if not self.username or not self.password:
+            raise ValueError("未配置迈金（顽鹿运动）账号或密码")
+
+        pw_md5 = hashlib.md5(self.password.encode("utf-8")).hexdigest()
+        payload = {
+            "account": self.username,
+            "password": pw_md5,
+        }
+        with httpx.Client(timeout=25.0, follow_redirects=True) as client:
+            r = client.post(
+                self.LOGIN_URL,
+                data=payload,
+                headers={
+                    "Accept": "application/json, text/plain, */*",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "User-Agent": self._base_headers()["User-Agent"],
+                    "Referer": "https://www.onelap.cn/login.html",
+                    "Origin": "https://www.onelap.cn",
+                },
+            )
+            if r.status_code >= 400:
+                raise ValueError(
+                    f"迈金登录失败 (HTTP {r.status_code})，请核对顽鹿运动账号密码，或切换为「网页 Cookie」模式。"
+                )
+            try:
+                body = r.json()
+            except Exception:
+                body = {}
+            code = body.get("code")
+            if code not in (0, 200, None):
+                msg = body.get("msg") or body.get("message") or body.get("error") or str(body)[:160]
+                raise ValueError(f"迈金登录失败 ({msg})，如触发滑块验证请切换为「网页 Cookie」模式。")
+
+            cookie_pairs = [f"{k}={v}" for k, v in client.cookies.items()]
+            token_val = ""
+            data_obj = body.get("data")
+            if isinstance(data_obj, list) and data_obj and isinstance(data_obj[0], dict):
+                token_val = str(data_obj[0].get("token") or data_obj[0].get("access_token") or "").strip()
+            elif isinstance(data_obj, dict):
+                token_val = str(data_obj.get("token") or data_obj.get("access_token") or "").strip()
+
+            if not token_val and not cookie_pairs:
+                raise ValueError("迈金登录未返回有效令牌或会话，请切换为「网页 Cookie」模式。")
+
+            auth_bundle = json.dumps(
+                {
+                    "token": token_val,
+                    "cookie": "; ".join(cookie_pairs),
+                },
+                ensure_ascii=False,
+            )
+
+        self.cached_cookie = auth_bundle
+        self.cookie_expires_at = now + 7200
+        self.creds["cached_cookie"] = auth_bundle
+        self.creds["cookie_expires_at"] = self.cookie_expires_at
+        save_credentials(self.db, "magene", self.creds)
+        return auth_bundle
+
+    def query_page(self, page: int = 1, limit: int = 20, cookie: str | None = None) -> tuple[list[dict[str, Any]], int, int]:
+        ck = cookie or self.get_session_cookie()
+        payload = {"page": page, "limit": limit}
+        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+            r = client.post(
+                self.LIST_URL,
+                json=payload,
+                headers=self._base_headers(ck, self._sign_headers(payload)),
+            )
+            if r.status_code in (401, 403) and self.auth_mode == "password":
+                ck = self.get_session_cookie(force_refresh=True)
+                r = client.post(
+                    self.LIST_URL,
+                    json=payload,
+                    headers=self._base_headers(ck, self._sign_headers(payload)),
+                )
+            if r.status_code >= 400:
+                raise RuntimeError(f"迈金活动列表拉取失败 (HTTP {r.status_code}): {r.text[:180]}")
+            try:
+                body = r.json()
+            except Exception:
+                raise RuntimeError("迈金会话已失效或返回非 JSON 页面，请重新登录或更新网页 Cookie。")
+
+        if not isinstance(body, dict):
+            return [], 0, 0
+        code = body.get("code")
+        if code not in (0, 200, None):
+            msg = body.get("msg") or body.get("message") or str(body)[:160]
+            raise RuntimeError(f"迈金接口返回异常 (code={code}): {msg}")
+        data = body.get("data") or {}
+        if isinstance(data, list):
+            return data, len(data), 1
+        items = data.get("list") or data.get("rows") or data.get("records") or []
+        pag = data.get("pagination") if isinstance(data.get("pagination"), dict) else {}
+        total = int(pag.get("total") or data.get("total") or len(items))
+        pages = int(pag.get("total_pages") or data.get("pages") or ((total + limit - 1) // limit if total else 1))
+        return items, total, pages
+
+    def list_activities(self, max_pages: int = 30, limit: int = 20) -> tuple[list[dict[str, Any]], int]:
+        cookie = self.get_session_cookie()
+        collected: list[dict[str, Any]] = []
+        total_remote = 0
+        for page in range(1, max_pages + 1):
+            items, total, pages = self.query_page(page=page, limit=limit, cookie=cookie)
+            if page == 1:
+                total_remote = total
+            if not items:
+                break
+            collected.extend(items)
+            if page >= pages or (total and len(collected) >= total):
+                break
+            time.sleep(0.15)
+        return collected, total_remote
+
+    @staticmethod
+    def _extract_fit_key(detail_data: Any, record: Any) -> str:
+        candidates: list[tuple[int, str]] = []
+
+        def walk(val: Any) -> None:
+            if isinstance(val, dict):
+                for k, v in val.items():
+                    kl = str(k).lower()
+                    if kl in ("fiturl", "fit_url") and v:
+                        candidates.append((0, str(v).strip()))
+                    elif kl in ("fit", "fitkey", "filekey", "file_key") and v:
+                        candidates.append((1, str(v).strip()))
+                    elif kl == "durl" and v:
+                        candidates.append((2, str(v).strip()))
+                    walk(v)
+            elif isinstance(val, list):
+                for item in val:
+                    walk(item)
+
+        walk(record)
+        walk(detail_data)
+        candidates.sort(key=lambda x: x[0])
+        return candidates[0][1] if candidates else ""
+
+    def download_fit_bytes(self, item: dict[str, Any], record_id: str, cookie: str) -> bytes | None:
+        from urllib.parse import unquote, urlparse
+
+        detail_data: Any = None
+        try:
+            with httpx.Client(timeout=25.0, follow_redirects=True) as client:
+                dr = client.get(
+                    self.DETAIL_URL.format(record_id=record_id),
+                    headers=self._base_headers(cookie),
+                )
+                if dr.status_code == 200:
+                    detail_data = dr.json()
+        except Exception:
+            detail_data = None
+
+        fit_ref = self._extract_fit_key(detail_data, item)
+        if not fit_ref:
+            return None
+
+        candidate_keys: list[str] = []
+        for raw_k in (fit_ref, unquote(fit_ref)):
+            s = raw_k.strip()
+            if s and s not in candidate_keys:
+                candidate_keys.append(s)
+        if fit_ref.startswith("http://") or fit_ref.startswith("https://"):
+            p = urlparse(fit_ref).path.lstrip("/")
+            if p and p not in candidate_keys:
+                candidate_keys.append(p)
+            tail = p.rsplit("/", 1)[-1] if p else ""
+            if tail and tail not in candidate_keys:
+                candidate_keys.append(tail)
+        elif "/" in fit_ref:
+            tail = fit_ref.rsplit("/", 1)[-1]
+            if tail and tail not in candidate_keys:
+                candidate_keys.append(tail)
+
+        with httpx.Client(timeout=45.0, follow_redirects=True) as dl:
+            # Primary: OneLap OTM base64-encoded fit_content endpoint
+            for key_cand in candidate_keys:
+                b64_key = base64.b64encode(key_cand.encode("utf-8")).decode("ascii")
+                url = self.DOWNLOAD_URL.format(fit_key=b64_key)
+                try:
+                    r = dl.get(url, headers=self._base_headers(cookie))
+                    if r.status_code == 200 and len(r.content) >= 64:
+                        raw = r.content
+                        if raw[:2] == b"\x1f\x8b":
+                            raw = gzip.decompress(raw)
+                        if b".FIT" in raw[:64]:
+                            return raw
+                except Exception:
+                    continue
+
+            # Fallback: direct pre-signed CDN URL if present
+            if fit_ref.startswith("http://") or fit_ref.startswith("https://"):
+                try:
+                    r0 = dl.get(fit_ref, headers={"User-Agent": self._base_headers()["User-Agent"]})
+                    if r0.status_code == 200 and len(r0.content) >= 64:
+                        raw = r0.content
+                        if raw[:2] == b"\x1f\x8b":
+                            raw = gzip.decompress(raw)
+                        if b".FIT" in raw[:64]:
+                            return raw
+                except Exception:
+                    pass
+        return None
+
+
+def test_magene_connection(db: Database) -> dict[str, Any]:
+    creds = load_credentials(db, "magene")
+    if not creds:
+        return {"ok": False, "message": "未配置迈金（顽鹿运动）凭证"}
+    try:
+        client = MageneClient(db, creds)
+        items, total, _ = client.query_page(page=1, limit=5)
+        return {
+            "ok": True,
+            "total_activities": total,
+            "message": f"迈金（顽鹿运动）连接成功，云端共发现 {total} 条骑行活动",
+        }
+    except Exception as exc:
+        return {"ok": False, "message": str(exc)}
+
+
+def sync_magene_activities(
+    db: Database,
+    oldest: str | None = None,
+    newest: str | None = None,
+    max_count: int = 500,
+) -> dict[str, Any]:
+    creds = load_credentials(db, "magene") or {}
+    mg = MageneClient(db, creds)
+    cookie = mg.get_session_cookie()
+
+    today = date.today()
+    oldest_s = oldest or (today - timedelta(days=90)).isoformat()
+    newest_s = newest or today.isoformat()
+
+    remote_rows, total_remote = mg.list_activities(max_pages=max(1, (max_count + 19) // 20), limit=20)
+
+    with db.connect() as conn:
+        existing_mg_ids = {
+            r["external_magene_id"]
+            for r in conn.execute(
+                "SELECT external_magene_id FROM activities WHERE external_magene_id IS NOT NULL"
+            ).fetchall()
+        }
+
+    ingested = 0
+    duplicates = 0
+    skipped = 0
+    errors: list[str] = []
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_root = Path(tmpdir)
+        for item in remote_rows[:max_count]:
+            mg_id = str(item.get("_id") or item.get("id") or item.get("record_id") or "").strip()
+            if not mg_id:
+                skipped += 1
+                continue
+            if mg_id in existing_mg_ids:
+                duplicates += 1
+                continue
+
+            raw_dt = (
+                item.get("start_riding_time")
+                or item.get("startTime")
+                or item.get("created_at")
+                or item.get("start_time")
+                or item.get("date")
+            )
+            act_date_str = ""
+            if isinstance(raw_dt, (int, float)) and raw_dt > 1e9:
+                ts = raw_dt / 1000.0 if raw_dt > 1e12 else float(raw_dt)
+                act_date_str = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+            elif isinstance(raw_dt, str) and len(raw_dt) >= 10:
+                act_date_str = raw_dt[:10].replace("/", "-")
+            if act_date_str and (act_date_str < oldest_s or act_date_str > newest_s):
+                continue
+
+            try:
+                fit_bytes = mg.download_fit_bytes(item, mg_id, cookie)
+                if not fit_bytes:
+                    skipped += 1
+                    continue
+                fname = f"magene_{mg_id}.fit"
+                fpath = tmp_root / fname
+                fpath.write_bytes(fit_bytes)
+                res = ingest_file(db, fpath, original_filename=fname, force_gcj02=None)
+                status = res.get("status")
+                if status == "ingested":
+                    act_id = res.get("activity_id")
+                    title = str(item.get("name") or item.get("title") or "").strip()
+                    with db.connect() as conn:
+                        if title:
+                            conn.execute(
+                                "UPDATE activities SET external_magene_id = ?, title = ? WHERE id = ?",
+                                (mg_id, title, act_id),
+                            )
+                        else:
+                            conn.execute(
+                                "UPDATE activities SET external_magene_id = ? WHERE id = ?",
+                                (mg_id, act_id),
+                            )
+                    existing_mg_ids.add(mg_id)
+                    ingested += 1
+                elif status == "duplicate":
+                    duplicates += 1
+                else:
+                    skipped += 1
+            except Exception as exc:
+                errors.append(f"{mg_id}: {exc}")
+
+    return {
+        "total_remote": total_remote or len(remote_rows),
+        "ingested": ingested,
+        "duplicates": duplicates,
+        "skipped": skipped,
+        "errors": errors[:10],
+    }

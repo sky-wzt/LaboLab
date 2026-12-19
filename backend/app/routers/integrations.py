@@ -12,9 +12,11 @@ from app.engine.integrations import (
     sync_icu_activities,
     sync_icu_calendar,
     sync_igpsport_activities,
+    sync_magene_activities,
     test_garmin_connection,
     test_icu_connection,
     test_igpsport_connection,
+    test_magene_connection,
     update_icu_activity_remote,
 )
 
@@ -37,6 +39,13 @@ class IgpsportCredsInput(BaseModel):
     username: str = ""
     password: str = ""
     bearer_token: str = ""
+
+
+class MageneCredsInput(BaseModel):
+    auth_mode: str = "password"  # 'password' | 'cookie'
+    username: str = ""
+    password: str = ""
+    cookie: str = ""
 
 
 class DateRangeSyncRequest(BaseModel):
@@ -163,6 +172,38 @@ def api_test_igpsport():
 def api_sync_igpsport(payload: DateRangeSyncRequest):
     try:
         return sync_igpsport_activities(get_db(), oldest=payload.oldest, newest=payload.newest)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.put("/magene")
+def api_save_magene(payload: MageneCredsInput):
+    db = get_db()
+    existing = load_credentials(db, "magene") or {}
+    password = payload.password if payload.password else existing.get("password", "")
+    cookie = payload.cookie.strip() or existing.get("cookie", "")
+    save_credentials(
+        db,
+        "magene",
+        {
+            "auth_mode": payload.auth_mode,
+            "username": payload.username.strip() or existing.get("username", ""),
+            "password": password,
+            "cookie": cookie,
+        },
+    )
+    return {"status": "saved", "provider": "magene", "auth_mode": payload.auth_mode, "encrypted": "AES-256-GCM"}
+
+
+@router.post("/magene/test")
+def api_test_magene():
+    return test_magene_connection(get_db())
+
+
+@router.post("/magene/sync")
+def api_sync_magene(payload: DateRangeSyncRequest):
+    try:
+        return sync_magene_activities(get_db(), oldest=payload.oldest, newest=payload.newest)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

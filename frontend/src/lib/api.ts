@@ -374,6 +374,24 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ oldest, newest }),
     }),
+  saveMageneCreds: (body: {
+    auth_mode: 'password' | 'cookie'
+    username?: string
+    password?: string
+    cookie?: string
+  }) =>
+    request<any>('/api/integrations/magene', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  testMagene: () => request<any>('/api/integrations/magene/test', { method: 'POST' }),
+  syncMagene: (oldest?: string, newest?: string) =>
+    request<any>('/api/integrations/magene/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ oldest, newest }),
+    }),
   editIcuActivity: (
     id: number,
     body: { name?: string; feel?: number; rpe?: number; description?: string }

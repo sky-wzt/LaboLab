@@ -1,8 +1,78 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, Trash2, Save, HardDrive, ShieldCheck, RefreshCw, CheckCircle2 } from 'lucide-react'
+import {
+  Plus,
+  Trash2,
+  Save,
+  HardDrive,
+  ShieldCheck,
+  RefreshCw,
+  CheckCircle2,
+  ChevronDown,
+  Activity,
+  SlidersHorizontal,
+  DownloadCloud,
+} from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatBytes, toIsoDate } from '@/lib/format'
+import { RELEASE_NOTES } from '@/data/releaseNotes'
+
+type SectionKey = 'cloud' | 'profile' | 'ingestion' | 'storage' | 'update'
+type CloudSourceKey = 'garmin' | 'icu' | 'igpsport' | 'magene'
+const SETTINGS_OPEN_KEY = 'labolab_settings_active_section_v1'
+const VALID_SECTIONS = new Set<string>(['cloud', 'profile', 'ingestion', 'storage', 'update'])
+
+function GarminIcon() {
+  return (
+    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-sky-500/15 text-sky-400">
+      <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="currentColor">
+        <path d="M8 2.2 14 13H2L8 2.2Z" />
+      </svg>
+    </span>
+  )
+}
+
+function IcuIcon() {
+  return (
+    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-cyan-500/15 text-cyan-300">
+      <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <polyline points="1.5,10 4.5,10 6.5,4 9.5,12 11.5,7.5 14.5,7.5" />
+      </svg>
+    </span>
+  )
+}
+
+function IgpIcon() {
+  return (
+    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-emerald-500/15 text-emerald-400">
+      <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="8" cy="8" r="5.5" />
+        <circle cx="8" cy="8" r="2" fill="currentColor" stroke="none" />
+      </svg>
+    </span>
+  )
+}
+
+function MageneIcon() {
+  return (
+    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-orange-500/15 text-orange-400">
+      <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2.5 12.5V4l5.5 5 5.5-5v8.5" />
+      </svg>
+    </span>
+  )
+}
+
+function loadActiveSection(): SectionKey | null {
+  try {
+    const raw = localStorage.getItem(SETTINGS_OPEN_KEY)
+    if (raw === '') return null
+    if (raw && VALID_SECTIONS.has(raw)) return raw as SectionKey
+    return 'cloud'
+  } catch {
+    return 'cloud'
+  }
+}
 
 export function SettingsPage() {
   const qc = useQueryClient()
@@ -19,6 +89,10 @@ export function SettingsPage() {
   const [igpUsername, setIgpUsername] = useState('')
   const [igpPassword, setIgpPassword] = useState('')
   const [igpToken, setIgpToken] = useState('')
+  const [mageneAuthMode, setMageneAuthMode] = useState<'password' | 'cookie'>('password')
+  const [mageneUsername, setMageneUsername] = useState('')
+  const [magenePassword, setMagenePassword] = useState('')
+  const [mageneCookie, setMageneCookie] = useState('')
   const [cloudMsg, setCloudMsg] = useState<string | null>(null)
   const [cloudErr, setCloudErr] = useState<string | null>(null)
 
@@ -29,6 +103,8 @@ export function SettingsPage() {
       setIgpRegion(intStatus.igpsport?.region === 'en' ? 'en' : 'cn')
       setIgpAuthMode(intStatus.igpsport?.auth_mode === 'token' ? 'token' : 'password')
       setIgpUsername(intStatus.igpsport?.username || '')
+      setMageneAuthMode(intStatus.magene?.auth_mode === 'cookie' ? 'cookie' : 'password')
+      setMageneUsername(intStatus.magene?.username || '')
     }
   }, [intStatus])
 
@@ -119,16 +195,64 @@ export function SettingsPage() {
     onError: (e: any) => setCloudErr(e.message),
   })
 
+  const saveMageneMut = useMutation({
+    mutationFn: () =>
+      api.saveMageneCreds({
+        auth_mode: mageneAuthMode,
+        username: mageneUsername,
+        password: magenePassword,
+        cookie: mageneCookie,
+      }),
+    onSuccess: () => {
+      setMagenePassword('')
+      setMageneCookie('')
+      setCloudErr(null)
+      setCloudMsg('迈金（顽鹿运动）凭证已使用 AES-256-GCM 加密保存')
+      qc.invalidateQueries({ queryKey: ['integrations-status'] })
+    },
+    onError: (e: any) => setCloudErr(e.message),
+  })
+
+  const testMageneMut = useMutation({
+    mutationFn: api.testMagene,
+    onSuccess: (r) => {
+      if (r.ok) {
+        setCloudErr(null)
+        setCloudMsg(r.message)
+      } else {
+        setCloudErr(r.message || '迈金连接失败')
+      }
+    },
+    onError: (e: any) => setCloudErr(e.message),
+  })
+
+  const syncMageneMut = useMutation({
+    mutationFn: () => api.syncMagene('2018-01-01'),
+    onSuccess: (r) => {
+      setCloudErr(r.errors?.length ? r.errors.join(' | ') : null)
+      setCloudMsg(
+        `迈金同步完成：云端 ${r.total_remote ?? 0} 条，新增 ${r.ingested ?? 0} 条，去重跳过 ${r.duplicates ?? 0} 条`
+      )
+      qc.invalidateQueries({ queryKey: ['integrations-status'] })
+      qc.invalidateQueries({ queryKey: ['overview'] })
+      qc.invalidateQueries({ queryKey: ['activities'] })
+      qc.invalidateQueries({ queryKey: ['geo-routes'] })
+    },
+    onError: (e: any) => setCloudErr(e.message),
+  })
+
   const syncAllMut = useMutation({
     mutationFn: (days: number) => api.syncAll(days, days >= 365 ? 365 : Math.max(days, 90)),
     onSuccess: (r) => {
       setCloudErr(r.errors?.length ? r.errors.join(' | ') : null)
       const act = r.icu_activities
       const igp = r.igpsport_activities
+      const mg = r.magene_activities
       const cal = r.icu_calendar
       const igpPart = igp ? `，iGPSPORT 新增 ${igp.ingested ?? 0}（去重 ${igp.duplicates ?? 0}）` : ''
+      const mgPart = mg ? `，迈金新增 ${mg.ingested ?? 0}（去重 ${mg.duplicates ?? 0}）` : ''
       setCloudMsg(
-        `同步完成：ICU 新增活动 ${act?.ingested ?? 0}（去重 ${act?.duplicates ?? 0}）${igpPart}，新增日历 ${cal?.imported ?? 0}，恢复数据 ${r.wellness_days_synced ?? 0} 天`
+        `同步完成：ICU 新增活动 ${act?.ingested ?? 0}（去重 ${act?.duplicates ?? 0}）${igpPart}${mgPart}，新增日历 ${cal?.imported ?? 0}，恢复数据 ${r.wellness_days_synced ?? 0} 天`
       )
       qc.invalidateQueries({ queryKey: ['integrations-status'] })
       qc.invalidateQueries({ queryKey: ['overview'] })
@@ -154,11 +278,43 @@ export function SettingsPage() {
   const [tolerancePct, setTolerancePct] = useState('3')
   const [rampMode, setRampMode] = useState('split_steps')
   const [savedNotice, setSavedNotice] = useState<string | null>(null)
+  const [activeSection, setActiveSection] = useState<SectionKey | null>(() => loadActiveSection())
+  const [activeCloudSource, setActiveCloudSource] = useState<CloudSourceKey | null>(null)
+  const [showAllChangelog, setShowAllChangelog] = useState(false)
+  const [syncRangeDays, setSyncRangeDays] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('labolab_sync_range_days'))
+    return [7, 30, 90, 9999].includes(saved) ? saved : 90
+  })
+
+  const selectSyncRange = (d: number) => {
+    setSyncRangeDays(d)
+    try {
+      localStorage.setItem('labolab_sync_range_days', String(d))
+    } catch {
+      // ignore
+    }
+  }
+
+  const toggleCloudSource = (src: CloudSourceKey) => {
+    setActiveCloudSource((prev) => (prev === src ? null : src))
+  }
+
+  const toggleSection = (key: SectionKey) => {
+    setActiveSection((prev) => {
+      const next = prev === key ? null : key
+      try {
+        localStorage.setItem(SETTINGS_OPEN_KEY, next ?? '')
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }
 
   const desktopUpdater = (window as any).labolabDesktop?.updater
   const [upd, setUpd] = useState<any>({
     status: 'idle',
-    currentVersion: '0.1.5',
+    currentVersion: '0.1.6',
     progress: 0,
     message: '',
   })
@@ -223,256 +379,448 @@ export function SettingsPage() {
     },
   })
 
+  const latestProfile = profiles?.[0]
+
   return (
-    <div className="mx-auto max-w-5xl space-y-6 p-6">
-      <div>
-        <h1 className="text-xl font-semibold text-white">Settings 生理基准与系统设置</h1>
-        <p className="mt-0.5 text-xs text-slate-400">
-          配置 Garmin / Intervals.icu 官方个人 API（本地 AES-256-GCM 加密）、随时间演变的生理基准与本地存储。
-        </p>
+    <div className="mx-auto max-w-5xl space-y-3 p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
+        <div>
+          <h1 className="text-xl font-semibold text-white">设置</h1>
+          <p className="mt-0.5 text-xs text-slate-400">
+            手风琴单开模式：点击任意分组展开配置并自动收起其他项。
+          </p>
+        </div>
+        {activeSection && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSection(null)
+              try {
+                localStorage.setItem(SETTINGS_OPEN_KEY, '')
+              } catch {
+                // ignore
+              }
+            }}
+            className="rounded-lg border border-slate-800 bg-[#0f131b] px-3 py-1.5 text-xs text-slate-300 transition hover:border-cyan-500/40 hover:text-cyan-300"
+          >
+            全部收起
+          </button>
+        )}
       </div>
 
-      {/* Cloud Integrations (Garmin Personal API + Intervals.icu) */}
-      <section className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            Garmin × Intervals.icu × iGPSPORT 云端同步（本地 AES-256-GCM 加密保险箱）
+      {/* 1. Cloud Sync */}
+      <section className="overflow-hidden rounded-xl border border-slate-800/80 bg-[#0f131b]">
+        <button
+          type="button"
+          onClick={() => toggleSection('cloud')}
+          className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition hover:bg-slate-800/30"
+        >
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
+            <div className="text-sm font-semibold text-white">云端同步</div>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              disabled={syncAllMut.isPending}
-              onClick={() => syncAllMut.mutate(90)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-60"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncAllMut.isPending ? 'animate-spin' : ''}`} />
-              {syncAllMut.isPending ? '同步中...' : '一键同步（近90天）'}
-            </button>
-            <button
-              disabled={syncAllMut.isPending}
-              onClick={() => syncAllMut.mutate(9999)}
-              className="rounded-lg border border-slate-700 bg-[#141923] px-2.5 py-1.5 text-xs text-slate-200 hover:border-cyan-400 disabled:opacity-60"
-            >
-              同步全历史
-            </button>
-          </div>
-        </div>
+          <ChevronDown
+            className={`h-4 w-4 text-slate-400 transition-transform duration-200 ${activeSection === 'cloud' ? 'rotate-180' : ''}`}
+          />
+        </button>
 
-        <div className="grid gap-4 md:grid-cols-2">
-          {/* Garmin Card */}
-          <div className="rounded-xl border border-slate-800 bg-[#141923] p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-white">Garmin Connect 官方 Personal API</span>
-              <span
-                className={`rounded px-2 py-0.5 text-[10px] font-mono ${
-                  intStatus?.garmin?.configured
-                    ? 'bg-emerald-500/15 text-emerald-300'
-                    : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                {intStatus?.garmin?.configured ? '已配置' : '未配置'}
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-xs">
-              <label className="col-span-1 text-[11px] text-slate-400">
-                服务器区域
-                <select
-                  value={garminRegion}
-                  onChange={(e) => setGarminRegion(e.target.value as 'cn' | 'global')}
-                  className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 text-xs text-white"
+        {activeSection === 'cloud' && (
+          <div className="space-y-3 border-t border-slate-800/80 p-5">
+            <div className="flex flex-wrap items-center justify-end">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090b10] p-0.5">
+                {[
+                  { days: 7, label: '7天' },
+                  { days: 30, label: '30天' },
+                  { days: 90, label: '90天' },
+                  { days: 9999, label: '全部' },
+                ].map((opt) => (
+                  <button
+                    key={opt.days}
+                    type="button"
+                    disabled={syncAllMut.isPending}
+                    onClick={() => selectSyncRange(opt.days)}
+                    className={`rounded-md px-2 py-1 text-[11px] transition ${
+                      syncRangeDays === opt.days
+                        ? 'bg-slate-800 font-medium text-cyan-300'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+                <button
+                  disabled={syncAllMut.isPending}
+                  onClick={() => syncAllMut.mutate(syncRangeDays)}
+                  className="ml-0.5 inline-flex items-center gap-1.5 rounded-md bg-cyan-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-60"
                 >
-                  <option value="cn">中国区 (garmin.cn)</option>
-                  <option value="global">国际区 (garmin.com)</option>
-                </select>
-              </label>
-              <label className="col-span-2 text-[11px] text-slate-400">
-                Personal API Key
-                <input
-                  type="password"
-                  placeholder={intStatus?.garmin?.configured ? '已加密保存（留空保持不变）' : '粘贴 Garmin Personal API Key'}
-                  value={garminKey}
-                  onChange={(e) => setGarminKey(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
-                />
-              </label>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => saveGarminMut.mutate()}
-                className="rounded-md bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700"
-              >
-                加密保存
-              </button>
-              <button
-                disabled={testGarminMut.isPending}
-                onClick={() => testGarminMut.mutate()}
-                className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-cyan-300 hover:border-cyan-400"
-              >
-                {testGarminMut.isPending ? '测试中...' : '测试连接'}
-              </button>
-            </div>
-          </div>
-
-          {/* Intervals.icu Card */}
-          <div className="rounded-xl border border-slate-800 bg-[#141923] p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-white">Intervals.icu 官方个人 API</span>
-              <span
-                className={`rounded px-2 py-0.5 text-[10px] font-mono ${
-                  intStatus?.icu?.configured
-                    ? 'bg-emerald-500/15 text-emerald-300'
-                    : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                {intStatus?.icu?.configured ? '已配置' : '未配置'}
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-xs">
-              <label className="col-span-1 text-[11px] text-slate-400">
-                Athlete ID
-                <input
-                  type="text"
-                  placeholder="如 i12345"
-                  value={icuAthleteId}
-                  onChange={(e) => setIcuAthleteId(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 font-mono text-xs text-white"
-                />
-              </label>
-              <label className="col-span-2 text-[11px] text-slate-400">
-                API Key
-                <input
-                  type="password"
-                  placeholder={intStatus?.icu?.configured ? '已加密保存（留空保持不变）' : '粘贴 Intervals.icu API Key'}
-                  value={icuKey}
-                  onChange={(e) => setIcuKey(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
-                />
-              </label>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => saveIcuMut.mutate()}
-                className="rounded-md bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700"
-              >
-                加密保存
-              </button>
-              <button
-                disabled={testIcuMut.isPending}
-                onClick={() => testIcuMut.mutate()}
-                className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-cyan-300 hover:border-cyan-400"
-              >
-                {testIcuMut.isPending ? '测试中...' : '测试连接'}
-              </button>
-            </div>
-          </div>
-
-          {/* iGPSPORT (迹驰) Card */}
-          <div className="rounded-xl border border-slate-800 bg-[#141923] p-4 space-y-3 md:col-span-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-white">iGPSPORT（迹驰）原生 .fit 直连同步</span>
-                <span className="rounded bg-cyan-500/10 px-1.5 py-0.5 text-[10px] text-cyan-300">
-                  原汁原味 WGS-84 · 零偏移 · SHA-256 自动去重
-                </span>
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncAllMut.isPending ? 'animate-spin' : ''}`} />
+                  {syncAllMut.isPending ? '同步中...' : '一键同步'}
+                </button>
               </div>
-              <span
-                className={`rounded px-2 py-0.5 text-[10px] font-mono ${
-                  intStatus?.igpsport?.configured
-                    ? 'bg-emerald-500/15 text-emerald-300'
-                    : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                {intStatus?.igpsport?.configured ? '已配置' : '未配置'}
-              </span>
             </div>
 
-            <div className="grid gap-2 text-xs sm:grid-cols-12">
-              <label className="sm:col-span-3 text-[11px] text-slate-400">
-                服务器区域
-                <select
-                  value={igpRegion}
-                  onChange={(e) => setIgpRegion(e.target.value as 'cn' | 'en')}
-                  className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 text-xs text-white"
+            <div className="space-y-2">
+              {/* Garmin Connect */}
+              <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#141923]">
+                <button
+                  type="button"
+                  onClick={() => toggleCloudSource('garmin')}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-slate-800/40"
                 >
-                  <option value="cn">中国大陆 (zh.igpsport.com)</option>
-                  <option value="en">国际区 (en.igpsport.com)</option>
-                </select>
-              </label>
+                  <div className="flex items-center gap-2.5">
+                    <GarminIcon />
+                    <span className="text-xs font-semibold text-white">Garmin Connect</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+                        intStatus?.garmin?.configured
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {intStatus?.garmin?.configured ? '已连接' : '未连接'}
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${activeCloudSource === 'garmin' ? 'rotate-180' : ''}`}
+                    />
+                  </div>
+                </button>
+                {activeCloudSource === 'garmin' && (
+                  <div className="space-y-3 border-t border-slate-800/80 p-4">
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      <label className="col-span-1 text-[11px] text-slate-400">
+                        服务器区域
+                        <select
+                          value={garminRegion}
+                          onChange={(e) => setGarminRegion(e.target.value as 'cn' | 'global')}
+                          className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 text-xs text-white"
+                        >
+                          <option value="cn">中国区 (garmin.cn)</option>
+                          <option value="global">国际区 (garmin.com)</option>
+                        </select>
+                      </label>
+                      <label className="col-span-2 text-[11px] text-slate-400">
+                        Personal API Key
+                        <input
+                          type="password"
+                          placeholder={intStatus?.garmin?.configured ? '已加密保存（留空保持不变）' : '粘贴 Garmin Personal API Key'}
+                          value={garminKey}
+                          onChange={(e) => setGarminKey(e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => saveGarminMut.mutate()}
+                        className="rounded-md bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700"
+                      >
+                        加密保存
+                      </button>
+                      <button
+                        disabled={testGarminMut.isPending}
+                        onClick={() => testGarminMut.mutate()}
+                        className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-cyan-300 hover:border-cyan-400"
+                      >
+                        {testGarminMut.isPending ? '测试中...' : '测试连接'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
 
-              <label className="sm:col-span-3 text-[11px] text-slate-400">
-                认证方式
-                <select
-                  value={igpAuthMode}
-                  onChange={(e) => setIgpAuthMode(e.target.value as 'password' | 'token')}
-                  className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 text-xs text-white"
+              {/* Intervals.icu */}
+              <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#141923]">
+                <button
+                  type="button"
+                  onClick={() => toggleCloudSource('icu')}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-slate-800/40"
                 >
-                  <option value="password">账号密码直连</option>
-                  <option value="token">网页 Bearer Token</option>
-                </select>
-              </label>
-
-              {igpAuthMode === 'password' ? (
-                <>
-                  <label className="sm:col-span-3 text-[11px] text-slate-400">
-                    手机号 / 邮箱
-                    <input
-                      type="text"
-                      placeholder="迹驰 App 登录账号"
-                      value={igpUsername}
-                      onChange={(e) => setIgpUsername(e.target.value)}
-                      className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                  <div className="flex items-center gap-2.5">
+                    <IcuIcon />
+                    <span className="text-xs font-semibold text-white">Intervals.icu</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+                        intStatus?.icu?.configured
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {intStatus?.icu?.configured ? '已连接' : '未连接'}
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${activeCloudSource === 'icu' ? 'rotate-180' : ''}`}
                     />
-                  </label>
-                  <label className="sm:col-span-3 text-[11px] text-slate-400">
-                    登录密码
-                    <input
-                      type="password"
-                      placeholder={intStatus?.igpsport?.configured ? '已加密保存（留空不变）' : '输入登录密码'}
-                      value={igpPassword}
-                      onChange={(e) => setIgpPassword(e.target.value)}
-                      className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
-                    />
-                  </label>
-                </>
-              ) : (
-                <label className="sm:col-span-6 text-[11px] text-slate-400">
-                  Bearer Token（登录 app.zh.igpsport.com → F12 网络请求复制 Authorization）
-                  <input
-                    type="password"
-                    placeholder={intStatus?.igpsport?.configured ? '已加密保存（留空不变）' : '粘贴 Bearer JWT Token'}
-                    value={igpToken}
-                    onChange={(e) => setIgpToken(e.target.value)}
-                    className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
-                  />
-                </label>
-              )}
-            </div>
+                  </div>
+                </button>
+                {activeCloudSource === 'icu' && (
+                  <div className="space-y-3 border-t border-slate-800/80 p-4">
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      <label className="col-span-1 text-[11px] text-slate-400">
+                        Athlete ID
+                        <input
+                          type="text"
+                          placeholder="如 i12345"
+                          value={icuAthleteId}
+                          onChange={(e) => setIcuAthleteId(e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 font-mono text-xs text-white"
+                        />
+                      </label>
+                      <label className="col-span-2 text-[11px] text-slate-400">
+                        API Key
+                        <input
+                          type="password"
+                          placeholder={intStatus?.icu?.configured ? '已加密保存（留空保持不变）' : '粘贴 Intervals.icu API Key'}
+                          value={icuKey}
+                          onChange={(e) => setIcuKey(e.target.value)}
+                          className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => saveIcuMut.mutate()}
+                        className="rounded-md bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700"
+                      >
+                        加密保存
+                      </button>
+                      <button
+                        disabled={testIcuMut.isPending}
+                        onClick={() => testIcuMut.mutate()}
+                        className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-cyan-300 hover:border-cyan-400"
+                      >
+                        {testIcuMut.isPending ? '测试中...' : '测试连接'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => saveIgpMut.mutate()}
-                className="rounded-md bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700"
-              >
-                加密保存
-              </button>
-              <button
-                disabled={testIgpMut.isPending}
-                onClick={() => testIgpMut.mutate()}
-                className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-cyan-300 hover:border-cyan-400"
-              >
-                {testIgpMut.isPending ? '测试中...' : '测试连接'}
-              </button>
-              <button
-                disabled={syncIgpMut.isPending}
-                onClick={() => syncIgpMut.mutate()}
-                className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-60"
-              >
-                <RefreshCw className={`h-3 w-3 ${syncIgpMut.isPending ? 'animate-spin' : ''}`} />
-                {syncIgpMut.isPending ? '同步中...' : '立即同步 iGPSPORT 全历史'}
-              </button>
+              {/* iGPSPORT */}
+              <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#141923]">
+                <button
+                  type="button"
+                  onClick={() => toggleCloudSource('igpsport')}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-slate-800/40"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <IgpIcon />
+                    <span className="text-xs font-semibold text-white">iGPSPORT</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+                        intStatus?.igpsport?.configured
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {intStatus?.igpsport?.configured ? '已连接' : '未连接'}
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${activeCloudSource === 'igpsport' ? 'rotate-180' : ''}`}
+                    />
+                  </div>
+                </button>
+                {activeCloudSource === 'igpsport' && (
+                  <div className="space-y-3 border-t border-slate-800/80 p-4">
+                    <div className="grid gap-2 text-xs sm:grid-cols-12">
+                      <label className="sm:col-span-3 text-[11px] text-slate-400">
+                        服务器区域
+                        <select
+                          value={igpRegion}
+                          onChange={(e) => setIgpRegion(e.target.value as 'cn' | 'en')}
+                          className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 text-xs text-white"
+                        >
+                          <option value="cn">中国大陆 (zh.igpsport.com)</option>
+                          <option value="en">国际区 (en.igpsport.com)</option>
+                        </select>
+                      </label>
+
+                      <label className="sm:col-span-3 text-[11px] text-slate-400">
+                        认证方式
+                        <select
+                          value={igpAuthMode}
+                          onChange={(e) => setIgpAuthMode(e.target.value as 'password' | 'token')}
+                          className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 text-xs text-white"
+                        >
+                          <option value="password">账号密码直连</option>
+                          <option value="token">网页 Bearer Token</option>
+                        </select>
+                      </label>
+
+                      {igpAuthMode === 'password' ? (
+                        <>
+                          <label className="sm:col-span-3 text-[11px] text-slate-400">
+                            手机号 / 邮箱
+                            <input
+                              type="text"
+                              placeholder="迹驰 App 登录账号"
+                              value={igpUsername}
+                              onChange={(e) => setIgpUsername(e.target.value)}
+                              className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                            />
+                          </label>
+                          <label className="sm:col-span-3 text-[11px] text-slate-400">
+                            登录密码
+                            <input
+                              type="password"
+                              placeholder={intStatus?.igpsport?.configured ? '已加密保存（留空不变）' : '输入登录密码'}
+                              value={igpPassword}
+                              onChange={(e) => setIgpPassword(e.target.value)}
+                              className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                            />
+                          </label>
+                        </>
+                      ) : (
+                        <label className="sm:col-span-6 text-[11px] text-slate-400">
+                          Bearer Token（登录 app.zh.igpsport.com → F12 网络请求复制 Authorization）
+                          <input
+                            type="password"
+                            placeholder={intStatus?.igpsport?.configured ? '已加密保存（留空不变）' : '粘贴 Bearer JWT Token'}
+                            value={igpToken}
+                            onChange={(e) => setIgpToken(e.target.value)}
+                            className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => saveIgpMut.mutate()}
+                        className="rounded-md bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700"
+                      >
+                        加密保存
+                      </button>
+                      <button
+                        disabled={testIgpMut.isPending}
+                        onClick={() => testIgpMut.mutate()}
+                        className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-cyan-300 hover:border-cyan-400"
+                      >
+                        {testIgpMut.isPending ? '测试中...' : '测试连接'}
+                      </button>
+                      <button
+                        disabled={syncIgpMut.isPending}
+                        onClick={() => syncIgpMut.mutate()}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${syncIgpMut.isPending ? 'animate-spin' : ''}`} />
+                        {syncIgpMut.isPending ? '同步中...' : '立即同步 iGPSPORT 全历史'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Magene (迈金 / 顽鹿运动) */}
+              <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#141923]">
+                <button
+                  type="button"
+                  onClick={() => toggleCloudSource('magene')}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-slate-800/40"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <MageneIcon />
+                    <span className="text-xs font-semibold text-white">迈金 Magene</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+                        intStatus?.magene?.configured
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {intStatus?.magene?.configured ? '已连接' : '未连接'}
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${activeCloudSource === 'magene' ? 'rotate-180' : ''}`}
+                    />
+                  </div>
+                </button>
+                {activeCloudSource === 'magene' && (
+                  <div className="space-y-3 border-t border-slate-800/80 p-4">
+                    <div className="grid gap-2 text-xs sm:grid-cols-12">
+                      <label className="sm:col-span-4 text-[11px] text-slate-400">
+                        认证方式（顽鹿运动 u.onelap.cn）
+                        <select
+                          value={mageneAuthMode}
+                          onChange={(e) => setMageneAuthMode(e.target.value as 'password' | 'cookie')}
+                          className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 text-xs text-white"
+                        >
+                          <option value="password">账号密码直连</option>
+                          <option value="cookie">网页 Cookie</option>
+                        </select>
+                      </label>
+
+                      {mageneAuthMode === 'password' ? (
+                        <>
+                          <label className="sm:col-span-4 text-[11px] text-slate-400">
+                            手机号 / 邮箱
+                            <input
+                              type="text"
+                              placeholder="顽鹿运动登录账号"
+                              value={mageneUsername}
+                              onChange={(e) => setMageneUsername(e.target.value)}
+                              className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                            />
+                          </label>
+                          <label className="sm:col-span-4 text-[11px] text-slate-400">
+                            登录密码
+                            <input
+                              type="password"
+                              placeholder={intStatus?.magene?.configured ? '已加密保存（留空不变）' : '输入登录密码'}
+                              value={magenePassword}
+                              onChange={(e) => setMagenePassword(e.target.value)}
+                              className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                            />
+                          </label>
+                        </>
+                      ) : (
+                        <label className="sm:col-span-8 text-[11px] text-slate-400">
+                          网页 Cookie（登录 u.onelap.cn → F12 网络请求复制请求头 Cookie）
+                          <input
+                            type="password"
+                            placeholder={intStatus?.magene?.configured ? '已加密保存（留空不变）' : '粘贴 u.onelap.cn Cookie'}
+                            value={mageneCookie}
+                            onChange={(e) => setMageneCookie(e.target.value)}
+                            className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => saveMageneMut.mutate()}
+                        className="rounded-md bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700"
+                      >
+                        加密保存
+                      </button>
+                      <button
+                        disabled={testMageneMut.isPending}
+                        onClick={() => testMageneMut.mutate()}
+                        className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-cyan-300 hover:border-cyan-400"
+                      >
+                        {testMageneMut.isPending ? '测试中...' : '测试连接'}
+                      </button>
+                      <button
+                        disabled={syncMageneMut.isPending}
+                        onClick={() => syncMageneMut.mutate()}
+                        className="inline-flex items-center gap-1 rounded-md border border-orange-500/40 bg-orange-500/10 px-3 py-1.5 text-xs text-orange-300 hover:bg-orange-500/20 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${syncMageneMut.isPending ? 'animate-spin' : ''}`} />
+                        {syncMageneMut.isPending ? '同步中...' : '立即同步迈金全历史'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        </div>
 
         {cloudMsg && (
           <div className="flex items-center gap-1.5 rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
@@ -482,11 +830,38 @@ export function SettingsPage() {
         {cloudErr && (
           <div className="rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{cloudErr}</div>
         )}
+          </div>
+        )}
       </section>
 
-      {/* Physiological Profile Timeline */}
-      <section className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-white">生理基准时间轴 (Effective-Dated Profile)</h2>
+      {/* 2. Physiological Profile Timeline */}
+      <section className="overflow-hidden rounded-xl border border-slate-800/80 bg-[#0f131b]">
+        <button
+          type="button"
+          onClick={() => toggleSection('profile')}
+          className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition hover:bg-slate-800/30"
+        >
+          <div className="flex items-center gap-2.5">
+            <Activity className="h-4 w-4 shrink-0 text-cyan-400" />
+            <div>
+              <div className="text-sm font-semibold text-white">生理基准时间轴</div>
+              <div className="text-[11px] text-slate-500">FTP / CP / W' / 心率阈值 / 体重历史记录</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5">
+            {latestProfile && (
+              <span className="hidden rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-cyan-300 sm:inline">
+                FTP {latestProfile.ftp_w}W · {latestProfile.weight_kg}kg · {profiles?.length ?? 0} 条
+              </span>
+            )}
+            <ChevronDown
+              className={`h-4 w-4 text-slate-400 transition-transform duration-200 ${activeSection === 'profile' ? 'rotate-180' : ''}`}
+            />
+          </div>
+        </button>
+
+        {activeSection === 'profile' && (
+          <div className="space-y-4 border-t border-slate-800/80 p-5">
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
           {[
@@ -558,11 +933,36 @@ export function SettingsPage() {
             </tbody>
           </table>
         </div>
+          </div>
+        )}
       </section>
 
-      {/* Ingestion & Export Rules */}
-      <section className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-white">数据摄入与导出策略</h2>
+      {/* 3. Ingestion & Export Rules */}
+      <section className="overflow-hidden rounded-xl border border-slate-800/80 bg-[#0f131b]">
+        <button
+          type="button"
+          onClick={() => toggleSection('ingestion')}
+          className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition hover:bg-slate-800/30"
+        >
+          <div className="flex items-center gap-2.5">
+            <SlidersHorizontal className="h-4 w-4 shrink-0 text-amber-400" />
+            <div>
+              <div className="text-sm font-semibold text-white">数据摄入与导出策略</div>
+              <div className="text-[11px] text-slate-500">GCJ-02 纠偏白名单 · .fit 课表导出容差与斜坡模式</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="hidden rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-amber-300 sm:inline">
+              ±{tolerancePct}% FTP · {rampMode === 'split_steps' ? '阶梯拆分' : '单步区间'}
+            </span>
+            <ChevronDown
+              className={`h-4 w-4 text-slate-400 transition-transform duration-200 ${activeSection === 'ingestion' ? 'rotate-180' : ''}`}
+            />
+          </div>
+        </button>
+
+        {activeSection === 'ingestion' && (
+          <div className="space-y-4 border-t border-slate-800/80 p-5">
         <div className="grid gap-4 md:grid-cols-2">
           <label className="block text-xs text-slate-300">
             GCJ-02 火星坐标来源白名单（逗号分隔，仅命中时自动纠偏，默认信任 WGS-84）
@@ -605,13 +1005,36 @@ export function SettingsPage() {
           </button>
           {savedNotice && <span className="text-xs text-emerald-300">{savedNotice}</span>}
         </div>
+          </div>
+        )}
       </section>
 
-      {/* Local Storage Info */}
-      <section className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-5 space-y-3">
-        <div className="flex items-center gap-2 text-sm font-semibold text-white">
-          <HardDrive className="h-4 w-4 text-cyan-400" /> 本地数据目录与存储占用
-        </div>
+      {/* 4. Local Storage Info */}
+      <section className="overflow-hidden rounded-xl border border-slate-800/80 bg-[#0f131b]">
+        <button
+          type="button"
+          onClick={() => toggleSection('storage')}
+          className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition hover:bg-slate-800/30"
+        >
+          <div className="flex items-center gap-2.5">
+            <HardDrive className="h-4 w-4 shrink-0 text-cyan-400" />
+            <div>
+              <div className="text-sm font-semibold text-white">本地数据目录与存储占用</div>
+              <div className="text-[11px] text-slate-500">SQLite 元数据 · Parquet 1Hz 时序 · 原始归档</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="hidden rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-300 sm:inline">
+              总计 {formatBytes(sys?.storage_bytes?.total ?? 0)}
+            </span>
+            <ChevronDown
+              className={`h-4 w-4 text-slate-400 transition-transform duration-200 ${activeSection === 'storage' ? 'rotate-180' : ''}`}
+            />
+          </div>
+        </button>
+
+        {activeSection === 'storage' && (
+          <div className="space-y-3 border-t border-slate-800/80 p-5">
         <div className="grid gap-3 sm:grid-cols-4 font-mono text-xs">
           <div className="rounded-lg bg-[#141923] p-3">
             <div className="text-slate-400">SQLite 元数据</div>
@@ -634,17 +1057,44 @@ export function SettingsPage() {
           <div>数据根目录: {sys?.paths?.data_dir}</div>
           <div>Watchdog 自动监听目录 (inbox): {sys?.paths?.inbox_dir}</div>
         </div>
+          </div>
+        )}
       </section>
 
-      {/* Auto Update & Diagnostics */}
-      <section className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-white">软件更新与诊断</h2>
-            <p className="mt-0.5 font-mono text-[11px] text-slate-400">
-              当前版本：v{upd.currentVersion || '0.1.1'} · 更新源：GitHub Releases (sky-wzt/LaboLab)
-            </p>
+      {/* 5. Auto Update & Diagnostics */}
+      <section className="overflow-hidden rounded-xl border border-slate-800/80 bg-[#0f131b]">
+        <button
+          type="button"
+          onClick={() => toggleSection('update')}
+          className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition hover:bg-slate-800/30"
+        >
+          <div className="flex items-center gap-2.5">
+            <DownloadCloud className="h-4 w-4 shrink-0 text-emerald-400" />
+            <div>
+              <div className="text-sm font-semibold text-white">软件更新与诊断</div>
+              <div className="text-[11px] text-slate-500">GitHub Releases 自动升级与运行环境信息</div>
+            </div>
           </div>
+          <div className="flex items-center gap-2.5">
+            <span className="rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-cyan-300">
+              {upd.status === 'available'
+                ? `有新版本 v${upd.availableVersion}`
+                : upd.status === 'downloaded'
+                  ? '已就绪 · 待重启'
+                  : `v${upd.currentVersion || '0.1.6'}`}
+            </span>
+            <ChevronDown
+              className={`h-4 w-4 text-slate-400 transition-transform duration-200 ${activeSection === 'update' ? 'rotate-180' : ''}`}
+            />
+          </div>
+        </button>
+
+        {activeSection === 'update' && (
+          <div className="space-y-3 border-t border-slate-800/80 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="font-mono text-[11px] text-slate-400">
+                当前版本：v{upd.currentVersion || '0.1.6'} · 更新源：GitHub Releases (sky-wzt/LaboLab)
+              </p>
           {desktopUpdater ? (
             <div className="flex items-center gap-2">
               <button
@@ -690,6 +1140,54 @@ export function SettingsPage() {
             }`}
           >
             {upd.message}
+          </div>
+        )}
+
+        {/* Remote Release Notes (when a new version is detected) */}
+        {upd.releaseNotes && (
+          <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-3.5 space-y-1.5">
+            <div className="text-xs font-semibold text-cyan-300">
+              v{upd.availableVersion} 更新说明
+            </div>
+            <div className="whitespace-pre-line text-xs leading-relaxed text-slate-300">
+              {String(upd.releaseNotes).replace(/<[^>]+>/g, '').trim()}
+            </div>
+          </div>
+        )}
+
+        {/* Local Version Release Notes */}
+        <div className="space-y-2.5 border-t border-slate-800/80 pt-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-200">版本更新说明</span>
+            {RELEASE_NOTES.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setShowAllChangelog((v) => !v)}
+                className="text-[11px] text-cyan-400 hover:text-cyan-300"
+              >
+                {showAllChangelog ? '仅看最新版本' : `查看全部 ${RELEASE_NOTES.length} 个版本`}
+              </button>
+            )}
+          </div>
+          <div className="space-y-2">
+            {(showAllChangelog ? RELEASE_NOTES : RELEASE_NOTES.slice(0, 1)).map((rel) => (
+              <div key={rel.version} className="rounded-lg border border-slate-800/80 bg-[#141923] p-3">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="font-mono text-xs font-semibold text-cyan-300">v{rel.version}</span>
+                  <span className="font-mono text-[10px] text-slate-500">{rel.date}</span>
+                </div>
+                <ul className="space-y-1 text-xs leading-relaxed text-slate-300">
+                  {rel.highlights.map((item, idx) => (
+                    <li key={idx} className="flex items-start gap-1.5">
+                      <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-cyan-400/80" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </div>
           </div>
         )}
       </section>

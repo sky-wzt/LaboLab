@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { NavLink, Outlet } from 'react-router-dom'
 import {
   LayoutDashboard,
@@ -10,8 +11,18 @@ import {
   Bike,
   Wrench,
   Settings,
+  RefreshCw,
 } from 'lucide-react'
+import { api } from '@/lib/api'
 import { BootSplashOverlay } from './BootSplashOverlay'
+
+const SYNC_RANGE_KEY = 'labolab_sync_range_days'
+const SYNC_RANGE_OPTIONS = [
+  { days: 7, label: '7天' },
+  { days: 30, label: '30天' },
+  { days: 90, label: '90天' },
+  { days: 9999, label: '全部' },
+] as const
 
 const NAV_GROUPS = [
   {
@@ -46,6 +57,51 @@ export function SidebarLayout() {
     } catch {
       return true
     }
+  })
+
+  const qc = useQueryClient()
+  const [syncRangeDays, setSyncRangeDays] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(SYNC_RANGE_KEY))
+      return [7, 30, 90, 9999].includes(saved) ? saved : 90
+    } catch {
+      return 90
+    }
+  })
+  const [syncNotice, setSyncNotice] = useState<{ text: string; ok: boolean } | null>(null)
+
+  const selectSyncRange = (d: number) => {
+    setSyncRangeDays(d)
+    try {
+      localStorage.setItem(SYNC_RANGE_KEY, String(d))
+    } catch {
+      // ignore
+    }
+  }
+
+  const syncMut = useMutation({
+    mutationFn: (days: number) => api.syncAll(days, days >= 365 ? 365 : Math.max(days, 90)),
+    onSuccess: (r) => {
+      const added =
+        (r.icu_activities?.ingested ?? 0) +
+        (r.igpsport_activities?.ingested ?? 0) +
+        (r.magene_activities?.ingested ?? 0)
+      setSyncNotice({
+        ok: true,
+        text: `已同步：新增 ${added} 场 · 恢复 ${r.wellness_days_synced ?? 0} 天`,
+      })
+      qc.invalidateQueries({ queryKey: ['overview'] })
+      qc.invalidateQueries({ queryKey: ['activities'] })
+      qc.invalidateQueries({ queryKey: ['calendar'] })
+      qc.invalidateQueries({ queryKey: ['fitness-summary'] })
+      qc.invalidateQueries({ queryKey: ['fitness-wellness'] })
+      qc.invalidateQueries({ queryKey: ['geo-routes'] })
+      setTimeout(() => setSyncNotice(null), 5000)
+    },
+    onError: (e: any) => {
+      setSyncNotice({ ok: false, text: `同步失败：${e.message}` })
+      setTimeout(() => setSyncNotice(null), 6000)
+    },
   })
 
   const handleBootFinish = useCallback(() => {
@@ -84,7 +140,7 @@ export function SidebarLayout() {
           />
           <div>
             <div className="text-sm font-semibold tracking-tight text-white">Labolab</div>
-            <div className="text-[10px] font-mono text-slate-400">v0.1.5 · Local Lab</div>
+            <div className="text-[10px] font-mono text-slate-400">v0.1.6 · Local Lab</div>
           </div>
         </div>
 
@@ -129,7 +185,45 @@ export function SidebarLayout() {
           ))}
         </nav>
 
-        <div className="border-t border-slate-800/80 px-4 py-3 text-[11px] text-slate-500">
+        {/* Global Cloud Sync Box */}
+        <div className="border-t border-slate-800/80 px-3 py-2.5 space-y-2">
+          <div className="grid grid-cols-4 gap-0.5 rounded-lg border border-slate-800 bg-[#090b10] p-0.5 text-[10px]">
+            {SYNC_RANGE_OPTIONS.map((opt) => (
+              <button
+                key={opt.days}
+                type="button"
+                disabled={syncMut.isPending}
+                onClick={() => selectSyncRange(opt.days)}
+                className={`rounded py-1 text-center transition ${
+                  syncRangeDays === opt.days
+                    ? 'bg-slate-800 font-medium text-cyan-300'
+                    : 'text-slate-500 hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={syncMut.isPending}
+            onClick={() => syncMut.mutate(syncRangeDays)}
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-500/15 py-1.5 text-xs font-medium text-cyan-300 ring-1 ring-cyan-500/30 transition hover:bg-cyan-500/25 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncMut.isPending ? 'animate-spin' : ''}`} />
+            {syncMut.isPending ? '同步中...' : '一键同步'}
+          </button>
+          {syncNotice && (
+            <div
+              className={`truncate text-[10px] ${syncNotice.ok ? 'text-emerald-300' : 'text-rose-300'}`}
+              title={syncNotice.text}
+            >
+              {syncNotice.text}
+            </div>
+          )}
+        </div>
+
+        <div className="border-t border-slate-800/80 px-4 py-2.5 text-[11px] text-slate-500">
           <div className="flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-emerald-400" />
             <span>Local-First · 数据本地归档</span>

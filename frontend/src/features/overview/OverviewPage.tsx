@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { Upload, ArrowRight, Flame, Mountain, Clock, Route, Calendar, Trophy, RefreshCw, HeartPulse } from 'lucide-react'
+import { Upload, ArrowRight, Flame, Mountain, Clock, Route, Calendar, Trophy, HeartPulse } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
 import { WorkoutChartSvg } from '@/components/WorkoutChartSvg'
@@ -30,7 +30,6 @@ export function OverviewPage() {
   const [period, setPeriod] = useState<OverviewPeriod>(initPrefs.period)
   const [sportScope, setSportScope] = useState<OverviewSportScope>(initPrefs.sportScope)
   const [uploadMsg, setUploadMsg] = useState<string | null>(null)
-  const [syncMsg, setSyncMsg] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const qc = useQueryClient()
 
@@ -45,20 +44,6 @@ export function OverviewPage() {
   const { data, isLoading } = useQuery({
     queryKey: ['overview', period, sportScope],
     queryFn: () => api.getOverview(period, sportScope),
-  })
-
-  const syncMut = useMutation({
-    mutationFn: () => api.syncAll(3650, 365),
-    onSuccess: (r) => {
-      setSyncMsg(
-        `同步完成：新增活动 ${r.icu_activities?.ingested ?? 0}，日历 ${r.icu_calendar?.imported ?? 0}，恢复 ${r.wellness_days_synced ?? 0} 天`
-      )
-      qc.invalidateQueries({ queryKey: ['overview'] })
-      qc.invalidateQueries({ queryKey: ['activities'] })
-      qc.invalidateQueries({ queryKey: ['calendar'] })
-      setTimeout(() => setSyncMsg(null), 5000)
-    },
-    onError: (e: any) => setSyncMsg(`同步失败：${e.message}`),
   })
 
   const uploadMut = useMutation({
@@ -99,15 +84,7 @@ export function OverviewPage() {
             <span className="font-mono text-rose-300">{profile?.lthr ?? '--'} bpm</span>
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            disabled={syncMut.isPending}
-            onClick={() => syncMut.mutate()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-60"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncMut.isPending ? 'animate-spin' : ''}`} />
-            {syncMut.isPending ? '同步中...' : '一键同步'}
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
             {(['week', 'month', 'year', 'all'] as const).map((p) => (
               <button
@@ -192,12 +169,6 @@ export function OverviewPage() {
           </div>
         </div>
       </div>
-
-      {syncMsg && (
-        <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3.5 py-2 text-xs text-cyan-200">
-          {syncMsg}
-        </div>
-      )}
 
       {/* Recovery & Wellness Card (Garmin + ICU 14-day fused trend) */}
       {(() => {
