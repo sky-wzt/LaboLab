@@ -35,8 +35,8 @@ class DateRangeSyncRequest(BaseModel):
 
 
 class UnifiedSyncRequest(BaseModel):
-    activity_days: int = 90  # 30, 90, 365, or 9999 for all-time
-    wellness_days: int = 14
+    activity_days: int = 3650  # 30, 90, 365, or 3650+ for all-time
+    wellness_days: int = 365
 
 
 class IcuActivityEditRequest(BaseModel):
@@ -142,7 +142,7 @@ def api_edit_icu_activity(activity_id: int, payload: IcuActivityEditRequest):
 
 
 @router.get("/wellness")
-def api_get_wellness(days: int = Query(default=14, ge=1, le=90)):
+def api_get_wellness(days: int = Query(default=14, ge=1, le=730)):
     db = get_db()
     with db.connect() as conn:
         rows = conn.execute(

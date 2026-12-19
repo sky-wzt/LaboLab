@@ -65,7 +65,7 @@ export function SettingsPage() {
   })
 
   const syncAllMut = useMutation({
-    mutationFn: (days: number) => api.syncAll(days, 14),
+    mutationFn: (days: number) => api.syncAll(days, days >= 365 ? 365 : Math.max(days, 90)),
     onSuccess: (r) => {
       setCloudErr(r.errors?.length ? r.errors.join(' | ') : null)
       const act = r.icu_activities

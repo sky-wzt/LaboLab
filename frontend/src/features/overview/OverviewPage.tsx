@@ -21,7 +21,7 @@ export function OverviewPage() {
   })
 
   const syncMut = useMutation({
-    mutationFn: () => api.syncAll(90, 14),
+    mutationFn: () => api.syncAll(3650, 365),
     onSuccess: (r) => {
       setSyncMsg(
         `同步完成：新增活动 ${r.icu_activities?.ingested ?? 0}，日历 ${r.icu_calendar?.imported ?? 0}，恢复 ${r.wellness_days_synced ?? 0} 天`

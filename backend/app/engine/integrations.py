@@ -17,6 +17,7 @@ import gzip
 import json
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -326,20 +327,91 @@ def _upsert_wellness_row(conn, row: dict[str, Any], source: str) -> None:
     )
 
 
+def _ingest_icu_summary_fallback(db: Database, a: dict[str, Any], icu_id: str) -> int | None:
+    """Fallback when Intervals.icu activity has no downloadable .fit file: store summary metrics."""
+    start_raw = str(a.get("start_date_local") or a.get("start_date") or "")
+    if not start_raw:
+        return None
+    start_str = start_raw.replace("T", " ")[:19]
+    if len(start_str) == 10:
+        start_str += " 08:00:00"
+    title = str(a.get("name") or f"ICU 活动 {icu_id}")
+    raw_type = str(a.get("type") or "Ride").lower()
+    sport_type = "cycling" if "ride" in raw_type or "cycl" in raw_type else ("running" if "run" in raw_type else "other")
+    act_type = "indoor_cycling" if "virtual" in raw_type or a.get("trainer") else ("outdoor_cycling" if sport_type == "cycling" else raw_type)
+    moving_sec = int(a.get("moving_time") or a.get("elapsed_time") or 0)
+    elapsed_sec = int(a.get("elapsed_time") or moving_sec)
+    dist_m = float(a.get("distance") or 0.0)
+    elev_m = float(a.get("total_elevation_gain") or 0.0)
+    avg_p = a.get("icu_average_watts") or a.get("average_watts")
+    np_w = a.get("icu_weighted_avg_watts") or avg_p
+    tss = a.get("icu_training_load")
+    if_val = a.get("icu_intensity")
+    if if_val is not None and float(if_val) > 3.0:
+        if_val = float(if_val) / 100.0
+    file_hash = f"icu_summary_{icu_id}"
+
+    with db.connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO activities (
+                file_hash, raw_file_path, parquet_file_path, title,
+                sport_type, activity_type, record_status, device_name, coord_corrected, coord_mode,
+                start_time, elapsed_time_sec, moving_time_sec, distance_m,
+                elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
+                avg_power, normalized_power, max_power, intensity_factor, tss, tss_source,
+                avg_hr, max_hr, avg_cadence, calories_kj, external_icu_id
+            ) VALUES (
+                ?, '', '', ?,
+                ?, ?, 'active', 'Intervals.icu', 0, 'wgs84',
+                ?, ?, ?, ?,
+                ?, 0, ?, ?,
+                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?
+            )
+            """,
+            (
+                file_hash,
+                title,
+                sport_type,
+                act_type,
+                start_str,
+                elapsed_sec,
+                moving_sec,
+                dist_m,
+                elev_m,
+                a.get("average_speed"),
+                a.get("max_speed"),
+                avg_p,
+                np_w,
+                a.get("max_watts"),
+                if_val,
+                tss,
+                "icu_summary" if tss is not None else "none",
+                a.get("average_heartrate"),
+                a.get("max_heartrate"),
+                a.get("average_cadence"),
+                a.get("calories"),
+                icu_id,
+            ),
+        )
+        return int(cur.lastrowid)
+
+
 def sync_icu_activities(
     db: Database,
     oldest: str | None = None,
     newest: str | None = None,
-    max_count: int = 200,
+    max_count: int = 2000,
 ) -> dict[str, Any]:
     creds = load_credentials(db, "icu") or {}
     auth = _icu_auth(creds)
     aid = _icu_aid(creds)
     today = date.today()
-    oldest_s = oldest or (today - timedelta(days=90)).isoformat()
+    oldest_s = oldest or "2010-01-01"
     newest_s = newest or today.isoformat()
 
-    with httpx.Client(timeout=30.0) as client:
+    with httpx.Client(timeout=60.0) as client:
         r = client.get(
             f"{ICU_BASE}/athlete/{aid}/activities",
             params={"oldest": oldest_s, "newest": newest_s},
@@ -377,7 +449,13 @@ def sync_icu_activities(
 
                 fit_r = client.get(f"{ICU_BASE}/activity/{icu_id}/fit-file", auth=auth)
                 if fit_r.status_code == 404 or not fit_r.content:
-                    skipped += 1
+                    try:
+                        if _ingest_icu_summary_fallback(db, a, icu_id):
+                            ingested += 1
+                        else:
+                            skipped += 1
+                    except Exception as exc:
+                        errors.append(f"{icu_id}: fallback {exc}")
                     continue
                 if fit_r.status_code >= 400:
                     errors.append(f"{icu_id}: HTTP {fit_r.status_code}")
@@ -571,14 +649,14 @@ def update_icu_activity_remote(
 
 def run_unified_sync(
     db: Database,
-    activity_days: int = 90,
-    wellness_days: int = 14,
+    activity_days: int = 3650,
+    wellness_days: int = 365,
 ) -> dict[str, Any]:
-    """Unified one-click sync across Intervals.icu (activities + calendar + wellness) & Garmin (wellness)."""
+    """Unified one-click sync across Intervals.icu (full activities + calendar + 365d wellness) & Garmin (incremental wellness)."""
     today = date.today()
     oldest_act = "2010-01-01" if activity_days >= 3650 else (today - timedelta(days=activity_days)).isoformat()
     newest_s = today.isoformat()
-    oldest_well = (today - timedelta(days=max(1, wellness_days - 1))).isoformat()
+    oldest_well = (today - timedelta(days=max(1, min(wellness_days, 730) - 1))).isoformat()
 
     report: dict[str, Any] = {
         "icu_activities": None,
@@ -629,13 +707,36 @@ def run_unified_sync(
     if garmin_creds and garmin_creds.get("personal_api_key"):
         try:
             g_client = GarminPersonalClient(db, garmin_creds)
-            # Fetch all days FIRST before opening SQLite write transaction (avoids self-lock when caching JWT)
-            fetched_rows = []
-            for offset in range(min(wellness_days, 14)):
+            # Pre-exchange JWT once before concurrent fetches so worker threads never write SQLite
+            g_client.exchange_access_token()
+
+            # Incremental + rate-limit safe (Garmin Personal API limit: 100 req/min, ~4 req/day)
+            # Always refresh latest 3 days + backfill up to 12 missing historical days per sync click
+            garmin_span = min(max(wellness_days, 14), 180)
+            with db.connect() as conn:
+                existing_garmin_days = {
+                    r["date"]
+                    for r in conn.execute(
+                        "SELECT date FROM daily_wellness WHERE body_battery_high IS NOT NULL"
+                    ).fetchall()
+                }
+            target_dates: list[str] = []
+            for offset in range(garmin_span):
                 d_str = (today - timedelta(days=offset)).isoformat()
-                w = g_client.fetch_daily_wellness(d_str)
-                if any(w.get(k) is not None for k in ("sleep_score", "hrv_ms", "body_battery_high", "resting_hr")):
-                    fetched_rows.append(w)
+                if offset < 3 or d_str not in existing_garmin_days:
+                    target_dates.append(d_str)
+            target_dates = target_dates[:15]
+
+            fetched_rows: list[dict[str, Any]] = []
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                futs = {pool.submit(g_client.fetch_daily_wellness, d): d for d in target_dates}
+                for fut in as_completed(futs):
+                    try:
+                        w = fut.result()
+                        if any(w.get(k) is not None for k in ("sleep_score", "hrv_ms", "body_battery_high", "resting_hr")):
+                            fetched_rows.append(w)
+                    except Exception:
+                        pass
 
             with db.connect() as conn:
                 for w in fetched_rows:

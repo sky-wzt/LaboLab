@@ -326,7 +326,7 @@ export const api = {
     }),
   testGarmin: () => request<any>('/api/integrations/garmin/test', { method: 'POST' }),
   testIcu: () => request<any>('/api/integrations/icu/test', { method: 'POST' }),
-  syncAll: (activity_days = 90, wellness_days = 14) =>
+  syncAll: (activity_days = 3650, wellness_days = 365) =>
     request<any>('/api/integrations/sync-all', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
