@@ -213,13 +213,20 @@ class GarminPersonalClient:
 
         sleep_dto = sleep.get("dailySleepDTO") or sleep
         hrv_sum = hrv.get("hrvSummary") or hrv
+        baseline = hrv_sum.get("baseline") or {}
         overall_sleep = (sleep_dto.get("sleepScores") or {}).get("overall") or {}
 
         return {
             "date": date_str,
             "sleep_score": overall_sleep.get("value"),
             "sleep_duration_sec": sleep_dto.get("sleepTimeSeconds"),
+            "sleep_deep_sec": sleep_dto.get("deepSleepSeconds"),
+            "sleep_rem_sec": sleep_dto.get("remSleepSeconds"),
+            "sleep_light_sec": sleep_dto.get("lightSleepSeconds"),
+            "sleep_awake_sec": sleep_dto.get("awakeSleepSeconds"),
             "hrv_ms": hrv_sum.get("lastNightAvg"),
+            "hrv_baseline_low": baseline.get("balancedLow"),
+            "hrv_baseline_high": baseline.get("balancedUpper"),
             "hrv_status": hrv_sum.get("status"),
             "body_battery_high": daily.get("bodyBatteryHighestValue"),
             "body_battery_low": daily.get("bodyBatteryLowestValue"),
@@ -273,13 +280,21 @@ def _upsert_wellness_row(conn, row: dict[str, Any], source: str) -> None:
     conn.execute(
         """
         INSERT INTO daily_wellness (
-            date, sleep_score, sleep_duration_sec, hrv_ms, hrv_status,
+            date, sleep_score, sleep_duration_sec,
+            sleep_deep_sec, sleep_rem_sec, sleep_light_sec, sleep_awake_sec,
+            hrv_ms, hrv_baseline_low, hrv_baseline_high, hrv_status,
             body_battery_high, body_battery_low, resting_hr, stress_avg, vo2_max, source, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(date) DO UPDATE SET
             sleep_score = COALESCE(excluded.sleep_score, daily_wellness.sleep_score),
             sleep_duration_sec = COALESCE(excluded.sleep_duration_sec, daily_wellness.sleep_duration_sec),
+            sleep_deep_sec = COALESCE(excluded.sleep_deep_sec, daily_wellness.sleep_deep_sec),
+            sleep_rem_sec = COALESCE(excluded.sleep_rem_sec, daily_wellness.sleep_rem_sec),
+            sleep_light_sec = COALESCE(excluded.sleep_light_sec, daily_wellness.sleep_light_sec),
+            sleep_awake_sec = COALESCE(excluded.sleep_awake_sec, daily_wellness.sleep_awake_sec),
             hrv_ms = COALESCE(excluded.hrv_ms, daily_wellness.hrv_ms),
+            hrv_baseline_low = COALESCE(excluded.hrv_baseline_low, daily_wellness.hrv_baseline_low),
+            hrv_baseline_high = COALESCE(excluded.hrv_baseline_high, daily_wellness.hrv_baseline_high),
             hrv_status = COALESCE(excluded.hrv_status, daily_wellness.hrv_status),
             body_battery_high = COALESCE(excluded.body_battery_high, daily_wellness.body_battery_high),
             body_battery_low = COALESCE(excluded.body_battery_low, daily_wellness.body_battery_low),
@@ -293,7 +308,13 @@ def _upsert_wellness_row(conn, row: dict[str, Any], source: str) -> None:
             row["date"],
             row.get("sleep_score"),
             row.get("sleep_duration_sec"),
+            row.get("sleep_deep_sec"),
+            row.get("sleep_rem_sec"),
+            row.get("sleep_light_sec"),
+            row.get("sleep_awake_sec"),
             row.get("hrv_ms"),
+            row.get("hrv_baseline_low"),
+            row.get("hrv_baseline_high"),
             row.get("hrv_status"),
             row.get("body_battery_high"),
             row.get("body_battery_low"),

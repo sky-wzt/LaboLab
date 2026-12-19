@@ -1,12 +1,34 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import * as echarts from 'echarts'
 import maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
-import { ArrowLeft, Compass, Mountain, SlidersHorizontal, Pencil } from 'lucide-react'
+import { ArrowLeft, Compass, Mountain, SlidersHorizontal, Pencil, Zap, Award } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatClock, formatDuration } from '@/lib/format'
+import { EChartBox } from '@/components/EChartBox'
+
+const DUR_LABELS: Record<number, string> = {
+  1: '1s',
+  5: '5s',
+  10: '10s',
+  15: '15s',
+  30: '30s',
+  60: '1m',
+  120: '2m',
+  180: '3m',
+  300: '5m',
+  480: '8m',
+  600: '10m',
+  900: '15m',
+  1200: '20m',
+  1800: '30m',
+  2700: '45m',
+  3600: '1h',
+  5400: '1.5h',
+  7200: '2h',
+}
 
 export function ActivityLabPage() {
   const { id } = useParams()
@@ -14,7 +36,18 @@ export function ActivityLabPage() {
   const qc = useQueryClient()
 
   const [smooth, setSmooth] = useState(3)
+  const [xAxisMode, setXAxisMode] = useState<'time' | 'distance'>('time')
+  const [lanes, setLanes] = useState({
+    power: true,
+    wprime: false,
+    hr: true,
+    cadence: true,
+    altitude: true,
+  })
+  const [zoneUnit, setZoneUnit] = useState<'time' | 'pct'>('time')
   const [sliceRange, setSliceRange] = useState<[number, number] | null>(null)
+  const [activeIntervalIdx, setActiveIntervalIdx] = useState<number | null>(null)
+
   const [editOpen, setEditOpen] = useState(false)
   const [editForm, setEditForm] = useState({ name: '', feel: '', rpe: '', description: '' })
   const [editMsg, setEditMsg] = useState<string | null>(null)
@@ -33,6 +66,12 @@ export function ActivityLabPage() {
   const { data: streamData } = useQuery({
     queryKey: ['activity-streams', actId, smooth],
     queryFn: () => api.getStreams(actId, smooth),
+    enabled: !Number.isNaN(actId),
+  })
+
+  const { data: analysis } = useQuery({
+    queryKey: ['activity-analysis', actId],
+    queryFn: () => api.getActivityAnalysis(actId),
     enabled: !Number.isNaN(actId),
   })
 
@@ -68,7 +107,7 @@ export function ActivityLabPage() {
     onError: (e: any) => setEditMsg(`回写失败：${e.message}`),
   })
 
-  // Render ECharts multi-axis chart with brush selection
+  // Render Intervals.icu-style Synchronized Multi-Lane ECharts Telemetry
   useEffect(() => {
     if (!chartElRef.current || !streamData?.streams?.elapsed_sec?.length) return
     if (!chartInstRef.current) {
@@ -77,101 +116,206 @@ export function ActivityLabPage() {
     const chart = chartInstRef.current
     const s = streamData.streams
     const elapsed = s.elapsed_sec as number[]
+    const distKm = (s.distance_km || []) as (number | null)[]
+    const xLabels =
+      xAxisMode === 'time'
+        ? elapsed.map((sec) => formatClock(sec))
+        : distKm.map((d) => (d != null ? `${d.toFixed(1)}k` : ''))
 
-    chart.setOption({
-      backgroundColor: 'transparent',
-      tooltip: {
-        trigger: 'axis',
-        backgroundColor: '#0f131b',
-        borderColor: '#1e293b',
-        textStyle: { color: '#e2e8f0', fontSize: 11 },
-      },
-      legend: {
-        top: 0,
-        textStyle: { color: '#94a3b8', fontSize: 11 },
-      },
-      toolbox: {
-        right: 12,
-        feature: {
-          brush: { type: ['lineX', 'clear'] },
-        },
-        iconStyle: { borderColor: '#94a3b8' },
-      },
-      brush: {
-        xAxisIndex: 'all',
-        brushLink: 'all',
-        outOfBrush: { colorAlpha: 0.25 },
-        brushStyle: {
-          borderWidth: 1,
-          color: 'rgba(34, 211, 238, 0.14)',
-          borderColor: 'rgba(34, 211, 238, 0.7)',
-        },
-      },
-      grid: { left: 48, right: 54, top: 36, bottom: 42 },
-      xAxis: {
+    // Build dynamic stacked lanes (Power, HR, Cadence, Altitude)
+    const activeLanes: Array<{
+      key: string
+      title: string
+      color: string
+      data: (number | null)[]
+      area?: string
+      extra?: { name: string; color: string; data: (number | null)[] }
+    }> = []
+
+    if (lanes.power) {
+      activeLanes.push({
+        key: 'power',
+        title: '功率 (W)',
+        color: '#22d3ee',
+        data: s.power,
+        area: 'rgba(34,211,238,0.16)',
+        extra: lanes.wprime
+          ? { name: "W' Bal (J)", color: '#a855f7', data: s.w_prime_bal }
+          : undefined,
+      })
+    }
+    if (lanes.hr) {
+      activeLanes.push({
+        key: 'hr',
+        title: '心率 (bpm)',
+        color: '#f43f5e',
+        data: s.heart_rate,
+        area: 'rgba(244,63,94,0.08)',
+      })
+    }
+    if (lanes.cadence) {
+      activeLanes.push({
+        key: 'cadence',
+        title: '踏频 (rpm)',
+        color: '#f59e0b',
+        data: s.cadence,
+      })
+    }
+    if (lanes.altitude) {
+      activeLanes.push({
+        key: 'altitude',
+        title: '海拔 (m)',
+        color: '#64748b',
+        data: s.altitude,
+        area: 'rgba(100,116,139,0.22)',
+      })
+    }
+    if (activeLanes.length === 0) {
+      activeLanes.push({ key: 'power', title: '功率 (W)', color: '#22d3ee', data: s.power })
+    }
+
+    const nLanes = activeLanes.length
+    const topPad = 24
+    const bottomPad = 48
+    const gapPct = 4
+    const usablePct = 100 - 14 // leave top & bottom room
+    const laneHeight = (usablePct - gapPct * (nLanes - 1)) / nLanes
+
+    const grids: any[] = []
+    const xAxes: any[] = []
+    const yAxes: any[] = []
+    const series: any[] = []
+
+    // Optional highlight markArea for selected interval/slice
+    let markAreaData: any = undefined
+    if (sliceRange) {
+      const i0 = elapsed.findIndex((t) => t >= sliceRange[0])
+      const i1 = elapsed.findIndex((t) => t >= sliceRange[1])
+      if (i0 >= 0 && i1 > i0) {
+        markAreaData = {
+          silent: true,
+          itemStyle: { color: 'rgba(34, 211, 238, 0.16)', borderColor: 'rgba(34,211,238,0.5)', borderWidth: 1 },
+          data: [[{ xAxis: i0 }, { xAxis: i1 }]],
+        }
+      }
+    }
+
+    activeLanes.forEach((lane, idx) => {
+      const topPct = 4 + idx * (laneHeight + gapPct)
+      grids.push({
+        left: 52,
+        right: lane.extra ? 56 : 24,
+        top: `${topPct}%`,
+        height: `${laneHeight}%`,
+      })
+      xAxes.push({
         type: 'category',
-        data: elapsed.map((sec) => formatClock(sec)),
-        axisLine: { lineStyle: { color: '#334155' } },
+        gridIndex: idx,
+        data: xLabels,
+        axisLine: { lineStyle: { color: '#1e293b' } },
+        axisTick: { show: idx === nLanes - 1 },
+        axisLabel: { show: idx === nLanes - 1, color: '#64748b', fontSize: 10 },
+      })
+      const yIdxPrimary = yAxes.length
+      yAxes.push({
+        type: 'value',
+        gridIndex: idx,
+        name: lane.title,
+        nameLocation: 'middle',
+        nameGap: 36,
+        nameTextStyle: { color: lane.color, fontSize: 10 },
+        splitNumber: 3,
+        scale: lane.key === 'altitude' || lane.key === 'hr',
+        splitLine: { lineStyle: { color: '#1e293b', type: 'dashed' } },
         axisLabel: { color: '#64748b', fontSize: 10 },
-      },
-      yAxis: [
-        {
+      })
+      series.push({
+        name: lane.title,
+        type: 'line',
+        xAxisIndex: idx,
+        yAxisIndex: yIdxPrimary,
+        showSymbol: false,
+        lineStyle: { width: 1.5, color: lane.color },
+        areaStyle: lane.area ? { color: lane.area } : undefined,
+        markArea: idx === 0 ? markAreaData : undefined,
+        data: lane.data,
+      })
+      if (lane.extra) {
+        const yIdxExtra = yAxes.length
+        yAxes.push({
           type: 'value',
-          name: '功率(W)',
-          nameTextStyle: { color: '#22d3ee', fontSize: 10 },
-          splitLine: { lineStyle: { color: '#1e293b', type: 'dashed' } },
-          axisLabel: { color: '#94a3b8', fontSize: 10 },
-        },
-        {
-          type: 'value',
-          name: '心率 / 海拔',
-          nameTextStyle: { color: '#f43f5e', fontSize: 10 },
+          gridIndex: idx,
+          position: 'right',
           splitLine: { show: false },
-          axisLabel: { color: '#94a3b8', fontSize: 10 },
-        },
-      ],
-      dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 4, borderColor: '#1e293b' }],
-      series: [
-        {
-          name: '功率 (W)',
+          axisLabel: { color: lane.extra.color, fontSize: 9 },
+        })
+        series.push({
+          name: lane.extra.name,
           type: 'line',
-          yAxisIndex: 0,
+          xAxisIndex: idx,
+          yAxisIndex: yIdxExtra,
           showSymbol: false,
-          lineStyle: { width: 1.5, color: '#22d3ee' },
-          areaStyle: { color: 'rgba(34,211,238,0.12)' },
-          data: s.power,
-        },
-        {
-          name: '心率 (bpm)',
-          type: 'line',
-          yAxisIndex: 1,
-          showSymbol: false,
-          lineStyle: { width: 1.5, color: '#f43f5e' },
-          data: s.heart_rate,
-        },
-        {
-          name: '海拔 (m)',
-          type: 'line',
-          yAxisIndex: 1,
-          showSymbol: false,
-          lineStyle: { width: 1, color: '#64748b' },
-          areaStyle: { color: 'rgba(100,116,139,0.15)' },
-          data: s.altitude,
-        },
-      ],
+          lineStyle: { width: 1.2, type: 'dashed', color: lane.extra.color },
+          data: lane.extra.data,
+        })
+      }
     })
 
-    // Enable lineX brush by default so users can immediately drag-select intervals
+    const allXIdx = activeLanes.map((_, i) => i)
+    chart.setOption(
+      {
+        backgroundColor: 'transparent',
+        axisPointer: {
+          link: [{ xAxisIndex: 'all' }],
+          lineStyle: { color: '#22d3ee', width: 1, type: 'dashed' },
+        },
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'line' },
+          backgroundColor: '#0f131b',
+          borderColor: '#1e293b',
+          textStyle: { color: '#e2e8f0', fontSize: 11 },
+        },
+        toolbox: {
+          right: 12,
+          top: 0,
+          feature: { brush: { type: ['lineX', 'clear'] } },
+          iconStyle: { borderColor: '#64748b' },
+        },
+        brush: {
+          xAxisIndex: allXIdx,
+          brushLink: 'all',
+          outOfBrush: { colorAlpha: 0.25 },
+          brushStyle: {
+            borderWidth: 1,
+            color: 'rgba(34, 211, 238, 0.14)',
+            borderColor: 'rgba(34, 211, 238, 0.7)',
+          },
+        },
+        grid: grids,
+        xAxis: xAxes,
+        yAxis: yAxes,
+        dataZoom: [
+          { type: 'inside', xAxisIndex: allXIdx },
+          { type: 'slider', xAxisIndex: allXIdx, height: 18, bottom: 4, borderColor: '#1e293b' },
+        ],
+        series,
+      },
+      { notMerge: true }
+    )
+
     chart.dispatchAction({
       type: 'takeGlobalCursor',
       key: 'brush',
       brushOption: { brushType: 'lineX', brushMode: 'single' },
     })
 
-    const onBrushEnd = (params: any) => {
+    chart.off('brushEnd')
+    chart.on('brushEnd', (params: any) => {
       const areas = params.areas
       if (!areas || areas.length === 0) {
         setSliceRange(null)
+        setActiveIntervalIdx(null)
         return
       }
       const [i0, i1] = areas[0].coordRange as [number, number]
@@ -179,28 +323,23 @@ export function ActivityLabPage() {
       const idx1 = Math.max(0, Math.min(elapsed.length - 1, Math.round(i1)))
       if (idx1 > idx0) {
         setSliceRange([elapsed[idx0], elapsed[idx1]])
+        setActiveIntervalIdx(null)
       }
-    }
-    chart.off('brushEnd')
-    chart.on('brushEnd', onBrushEnd)
+    })
 
     const onResize = () => chart.resize()
     window.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('resize', onResize)
-    }
-  }, [streamData])
+    return () => window.removeEventListener('resize', onResize)
+  }, [streamData, lanes, xAxisMode, sliceRange])
 
   // Render MapLibre GL route map
   useEffect(() => {
     if (!mapElRef.current || !detail?.simplified_polyline?.length) return
     const coords = detail.simplified_polyline
-
     if (mapInstRef.current) {
       mapInstRef.current.remove()
       mapInstRef.current = null
     }
-
     const map = new maplibregl.Map({
       container: mapElRef.current,
       style: {
@@ -217,15 +356,10 @@ export function ActivityLabPage() {
       center: coords[0],
       zoom: 12,
     })
-
     map.on('load', () => {
       map.addSource('route', {
         type: 'geojson',
-        data: {
-          type: 'Feature',
-          properties: {},
-          geometry: { type: 'LineString', coordinates: coords },
-        },
+        data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } },
       })
       map.addLayer({
         id: 'route-line',
@@ -237,26 +371,92 @@ export function ActivityLabPage() {
       coords.forEach((c) => bounds.extend(c as [number, number]))
       map.fitBounds(bounds, { padding: 28, duration: 0 })
     })
-
     mapInstRef.current = map
     return () => {
       map.remove()
       mapInstRef.current = null
     }
-  }, [detail?.simplified_polyline, detail?.coord_corrected])
+  }, [detail?.simplified_polyline, detail?.coord_mode, detail?.coord_corrected])
+
+  // Activity MMP vs Historical Best Option
+  const mmpOption = useMemo<echarts.EChartsOption>(() => {
+    const pc = analysis?.power_curve
+    if (!pc) return {}
+    const durs: number[] = pc.durations || []
+    const labels = durs.map((d) => DUR_LABELS[d] || `${d}s`)
+    const actVals = durs.map((d) => pc.activity_mmp?.[String(d)] ?? null)
+    const d90Vals = durs.map((d) => pc.best_90d_mmp?.[String(d)] ?? null)
+    const allVals = durs.map((d) => pc.best_all_mmp?.[String(d)] ?? null)
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: '#0f131b',
+        borderColor: '#1e293b',
+        textStyle: { color: '#e2e8f0', fontSize: 11 },
+      },
+      legend: { top: 0, textStyle: { color: '#94a3b8', fontSize: 11 } },
+      grid: { left: 46, right: 16, top: 32, bottom: 26 },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLine: { lineStyle: { color: '#334155' } },
+        axisLabel: { color: '#94a3b8', fontSize: 10 },
+      },
+      yAxis: {
+        type: 'value',
+        name: 'W',
+        splitLine: { lineStyle: { color: '#1e293b', type: 'dashed' } },
+        axisLabel: { color: '#94a3b8', fontSize: 10 },
+      },
+      series: [
+        {
+          name: '本次骑行',
+          type: 'line',
+          smooth: 0.25,
+          symbolSize: 5,
+          lineStyle: { width: 2.5, color: '#22d3ee' },
+          itemStyle: { color: '#22d3ee' },
+          areaStyle: { color: 'rgba(34,211,238,0.12)' },
+          data: actVals,
+        },
+        {
+          name: '近 90 天最佳',
+          type: 'line',
+          smooth: 0.25,
+          showSymbol: false,
+          lineStyle: { width: 1.5, type: 'dashed', color: '#f59e0b' },
+          data: d90Vals,
+        },
+        {
+          name: '历史全周期巅峰',
+          type: 'line',
+          smooth: 0.25,
+          showSymbol: false,
+          lineStyle: { width: 1.2, type: 'dotted', color: '#64748b' },
+          data: allVals,
+        },
+      ],
+    }
+  }, [analysis])
 
   if (isLoading || !detail) {
     return <div className="p-8 text-xs text-slate-400">正在加载单次骑行实验室...</div>
   }
 
   const pZones = detail.zones?.power || []
-  const maxZoneSec = Math.max(1, ...pZones)
-  const zoneLabels = ['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6', 'Z7']
-  const zoneColors = ['#64748b', '#3b82f6', '#10b981', '#f59e0b', '#f97316', '#f43f5e', '#a855f7']
+  const hZones = detail.zones?.hr || []
+  const totalPSec = Math.max(1, pZones.reduce((a, b) => a + b, 0))
+  const totalHSec = Math.max(1, hZones.reduce((a, b) => a + b, 0))
+  const pLabels = ['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6', 'Z7']
+  const pColors = ['#64748b', '#3b82f6', '#10b981', '#f59e0b', '#f97316', '#f43f5e', '#a855f7']
+  const hLabels = ['Z1', 'Z2', 'Z3', 'Z4', 'Z5']
+  const hColors = ['#64748b', '#38bdf8', '#10b981', '#f59e0b', '#f43f5e']
+  const prList: string[] = analysis?.power_curve?.pr_durations || []
 
   return (
-    <div className="mx-auto max-w-[1440px] space-y-5 p-6">
-      {/* Top Bar */}
+    <div className="mx-auto max-w-[1520px] space-y-4 p-5">
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Link
@@ -266,7 +466,14 @@ export function ActivityLabPage() {
             <ArrowLeft className="h-4 w-4" />
           </Link>
           <div>
-            <h1 className="text-lg font-semibold text-white">{detail.title}</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-lg font-semibold text-white">{detail.title}</h1>
+              {prList.length > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300 ring-1 ring-amber-500/30">
+                  <Award className="h-3 w-3" /> 刷新 {prList.length} 项峰值 PR
+                </span>
+              )}
+            </div>
             <div className="mt-0.5 font-mono text-[11px] text-slate-400">
               {detail.start_time} · {detail.device_name || 'Unknown'} · FTP 快照 {detail.ftp_snapshot ?? '--'}W
             </div>
@@ -320,6 +527,354 @@ export function ActivityLabPage() {
         </div>
       )}
 
+      {/* High-Density ICU KPI Ribbon */}
+      <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 lg:grid-cols-11">
+        {[
+          { label: '距离', val: `${(detail.distance_m / 1000).toFixed(1)} km` },
+          { label: '移动时长', val: formatDuration(detail.moving_time_sec) },
+          { label: '均速', val: `${(detail.avg_speed_mps * 3.6).toFixed(1)} kph` },
+          { label: '累计爬升', val: `${Math.round(detail.elevation_gain_m)} m`, cls: 'text-emerald-300' },
+          { label: 'Avg P', val: detail.avg_power ? `${Math.round(detail.avg_power)}W` : '--' },
+          { label: 'NP', val: detail.normalized_power ? `${Math.round(detail.normalized_power)}W` : '--', cls: 'text-cyan-300' },
+          { label: 'IF', val: detail.intensity_factor ?? '--' },
+          {
+            label: detail.tss_source === 'hr' ? 'hrTSS' : 'TSS',
+            val: detail.tss != null ? Math.round(detail.tss) : '--',
+            cls: 'text-amber-300',
+          },
+          { label: 'VI', val: detail.variability_index ?? '--' },
+          { label: 'EF', val: detail.efficiency_factor ?? '--' },
+          {
+            label: 'Pa:Hr',
+            val: detail.aerobic_decoupling_pct != null ? `${detail.aerobic_decoupling_pct}%` : '--',
+            cls: 'text-rose-300',
+          },
+        ].map((k) => (
+          <div key={k.label} className="rounded-lg border border-slate-800/80 bg-[#0f131b] px-2.5 py-2">
+            <div className="text-[10px] text-slate-500">{k.label}</div>
+            <div className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${k.cls || 'text-white'}`}>
+              {k.val}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* ICU Synchronized Multi-Lane Telemetry + Live 1Hz Slice */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-9">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            {/* Lane Toggle Pills */}
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-cyan-400 mr-1" />
+              {(
+                [
+                  { k: 'power', label: '功率', color: 'cyan' },
+                  { k: 'wprime', label: "W' Bal", color: 'violet' },
+                  { k: 'hr', label: '心率', color: 'rose' },
+                  { k: 'cadence', label: '踏频', color: 'amber' },
+                  { k: 'altitude', label: '海拔', color: 'slate' },
+                ] as const
+              ).map((t) => {
+                const on = lanes[t.k]
+                return (
+                  <button
+                    key={t.k}
+                    onClick={() => setLanes((prev) => ({ ...prev, [t.k]: !prev[t.k] }))}
+                    className={`rounded-full px-2.5 py-0.5 border transition ${
+                      on
+                        ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+                        : 'border-slate-800 bg-[#090b10] text-slate-500 hover:text-slate-300'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* Axis & Smoothing Controls */}
+            <div className="flex items-center gap-3 text-[11px]">
+              <div className="flex rounded-md border border-slate-800 bg-[#090b10] p-0.5">
+                <button
+                  onClick={() => setXAxisMode('time')}
+                  className={`rounded px-2 py-0.5 ${xAxisMode === 'time' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
+                >
+                  时间轴
+                </button>
+                <button
+                  onClick={() => setXAxisMode('distance')}
+                  className={`rounded px-2 py-0.5 ${xAxisMode === 'distance' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
+                >
+                  距离轴
+                </button>
+              </div>
+              <div className="flex items-center gap-0.5">
+                <span className="text-slate-500 mr-1">平滑:</span>
+                {[1, 3, 10, 30].map((v) => (
+                  <button
+                    key={v}
+                    onClick={() => setSmooth(v)}
+                    className={`rounded px-1.5 py-0.5 font-mono ${
+                      smooth === v ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:bg-slate-800'
+                    }`}
+                  >
+                    {v}s
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div ref={chartElRef} className="h-[440px] w-full" />
+        </div>
+
+        {/* Right 3 cols: Live 1Hz Slice */}
+        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-white">1Hz 区间切片分析</span>
+            {sliceRange && (
+              <button
+                onClick={() => {
+                  setSliceRange(null)
+                  setActiveIntervalIdx(null)
+                }}
+                className="text-[11px] text-slate-400 hover:text-cyan-300"
+              >
+                清除选区
+              </button>
+            )}
+          </div>
+          {sliceData ? (
+            <div className="mt-3 space-y-2 font-mono text-xs tabular-nums">
+              <div className="rounded-lg bg-cyan-500/10 px-3 py-2 text-cyan-300">
+                {formatClock(sliceData.start_sec)} → {formatClock(sliceData.end_sec)} ({formatDuration(sliceData.duration_sec)})
+              </div>
+              {[
+                ['区间均功', sliceData.avg_power ? `${sliceData.avg_power} W` : '--'],
+                ['区间 NP', sliceData.normalized_power ? `${sliceData.normalized_power} W` : '--'],
+                ['功体比', sliceData.w_per_kg ? `${sliceData.w_per_kg} W/kg` : '--'],
+                ['VAM 爬升率', `${sliceData.vam} m/h`],
+                ['平均坡度', `${sliceData.avg_grade_pct}%`],
+                ['海拔净变化', `${sliceData.elevation_delta_m} m`],
+                ['区间距离', `${(sliceData.distance_m / 1000).toFixed(2)} km`],
+                ['区间均心率', sliceData.avg_hr ? `${sliceData.avg_hr} bpm` : '--'],
+                ['区间踏频', sliceData.avg_cadence ? `${sliceData.avg_cadence} rpm` : '--'],
+                ['区间均速', `${sliceData.avg_speed_kph} kph`],
+              ].map(([k, v]) => (
+                <div key={k} className="flex items-center justify-between border-b border-slate-800/60 pb-1.5">
+                  <span className="font-sans text-slate-400">{k}</span>
+                  <span className="text-slate-100">{v}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="mt-10 text-center text-xs text-slate-500 leading-relaxed">
+              在左侧多泳道图上水平拖拽框选任意片段，或点击下方「自动间歇表」的任意一行，即可实时查看该区间的 1Hz 精确功率、W/kg、VAM 与心率数据。
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* ICU Auto-Detected Intervals Table */}
+      {analysis?.intervals?.length > 0 && (
+        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4">
+          <div className="mb-2.5 flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
+              <Zap className="h-3.5 w-3.5 text-amber-400" /> 自动检测间歇表 (Intervals) — 点击任意行联动高亮聚焦
+            </span>
+            <span className="font-mono text-[11px] text-slate-500">共 {analysis.intervals.length} 段</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+                <tr>
+                  <th className="py-2 pr-3">段</th>
+                  <th className="px-2 py-2">时间范围</th>
+                  <th className="px-2 py-2 text-right">时长</th>
+                  <th className="px-2 py-2 text-right">均功</th>
+                  <th className="px-2 py-2 text-right">NP</th>
+                  <th className="px-2 py-2 text-right">%FTP</th>
+                  <th className="px-2 py-2 text-right">W/kg</th>
+                  <th className="px-2 py-2 text-right">均 / 最大心率</th>
+                  <th className="px-2 py-2 text-right">踏频</th>
+                  <th className="px-2 py-2 text-right">解耦率</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/50 font-mono tabular-nums">
+                {analysis.intervals.map((iv: any) => {
+                  const isSel = activeIntervalIdx === iv.index
+                  const isWork = iv.type === 'WORK'
+                  return (
+                    <tr
+                      key={iv.index}
+                      onClick={() => {
+                        setActiveIntervalIdx(iv.index)
+                        setSliceRange([iv.start_sec, iv.end_sec])
+                      }}
+                      className={`cursor-pointer transition ${
+                        isSel
+                          ? 'bg-cyan-500/15'
+                          : isWork
+                          ? 'hover:bg-slate-800/40'
+                          : 'opacity-65 hover:bg-slate-800/25'
+                      }`}
+                    >
+                      <td className="py-2 pr-3 font-sans">
+                        <span
+                          className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            isWork ? 'bg-amber-500/15 text-amber-300' : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {iv.label}
+                        </span>
+                      </td>
+                      <td className="px-2 py-2 text-slate-400">
+                        {formatClock(iv.start_sec)}–{formatClock(iv.end_sec)}
+                      </td>
+                      <td className="px-2 py-2 text-right text-slate-200">{formatDuration(iv.duration_sec)}</td>
+                      <td className="px-2 py-2 text-right font-semibold text-cyan-300">{iv.avg_power}W</td>
+                      <td className="px-2 py-2 text-right text-slate-200">{iv.normalized_power}W</td>
+                      <td className="px-2 py-2 text-right text-amber-300">{iv.pct_ftp}%</td>
+                      <td className="px-2 py-2 text-right text-emerald-300">{iv.w_per_kg ?? '--'}</td>
+                      <td className="px-2 py-2 text-right text-rose-300">
+                        {iv.avg_hr ?? '--'} / {iv.max_hr ?? '--'}
+                      </td>
+                      <td className="px-2 py-2 text-right text-slate-300">{iv.avg_cadence ?? '--'}</td>
+                      <td className="px-2 py-2 text-right text-slate-400">
+                        {iv.decoupling_pct != null ? `${iv.decoupling_pct}%` : '--'}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Activity MMP vs Historical Best + Power/HR Dual Zones */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-7">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-xs font-semibold text-white">单次峰值功率曲线 (MMP) vs 历史巅峰</span>
+            {prList.length > 0 && (
+              <span className="font-mono text-[11px] text-amber-300">
+                PR 节点: {prList.slice(0, 6).map((d) => DUR_LABELS[Number(d)] || `${d}s`).join(', ')}
+              </span>
+            )}
+          </div>
+          <EChartBox option={mmpOption} height={240} />
+        </div>
+
+        {/* Power 7-Zone & HR 5-Zone Dual Distribution */}
+        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-white">功率 7 区间 & 心率 5 区间</span>
+            <div className="flex rounded-md border border-slate-800 bg-[#090b10] p-0.5 text-[10px]">
+              <button
+                onClick={() => setZoneUnit('time')}
+                className={`rounded px-2 py-0.5 ${zoneUnit === 'time' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
+              >
+                时长
+              </button>
+              <button
+                onClick={() => setZoneUnit('pct')}
+                className={`rounded px-2 py-0.5 ${zoneUnit === 'pct' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
+              >
+                占比 %
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-medium text-cyan-300">功率区间</div>
+              {pLabels.map((lbl, idx) => {
+                const sec = pZones[idx] || 0
+                const pct = (sec / totalPSec) * 100
+                return (
+                  <div key={lbl} className="flex items-center gap-1.5 text-[11px] font-mono">
+                    <span className="w-5 text-slate-400">{lbl}</span>
+                    <div className="h-2.5 flex-1 overflow-hidden rounded bg-slate-800/80">
+                      <div className="h-full rounded" style={{ width: `${Math.min(100, pct)}%`, backgroundColor: pColors[idx] }} />
+                    </div>
+                    <span className="w-12 text-right text-[10px] text-slate-300">
+                      {zoneUnit === 'pct' ? `${pct.toFixed(0)}%` : formatDuration(sec)}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-medium text-rose-300">心率区间</div>
+              {hLabels.map((lbl, idx) => {
+                const sec = hZones[idx] || 0
+                const pct = (sec / totalHSec) * 100
+                return (
+                  <div key={lbl} className="flex items-center gap-1.5 text-[11px] font-mono">
+                    <span className="w-5 text-slate-400">{lbl}</span>
+                    <div className="h-2.5 flex-1 overflow-hidden rounded bg-slate-800/80">
+                      <div className="h-full rounded" style={{ width: `${Math.min(100, pct)}%`, backgroundColor: hColors[idx] }} />
+                    </div>
+                    <span className="w-12 text-right text-[10px] text-slate-300">
+                      {zoneUnit === 'pct' ? `${pct.toFixed(0)}%` : formatDuration(sec)}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Row: Route Map + Auto-Detected Climbs */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-7">
+          <div className="mb-2 text-xs font-semibold text-white">轨迹地图 (WGS-84)</div>
+          {detail.simplified_polyline?.length ? (
+            <div ref={mapElRef} className="h-64 w-full overflow-hidden rounded-lg" />
+          ) : (
+            <div className="flex h-64 items-center justify-center rounded-lg bg-[#141923] text-xs text-slate-500">
+              无 GPS 轨迹（室内骑行台记录）
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-5">
+          <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-white">
+            <Mountain className="h-4 w-4 text-emerald-400" /> 自动识别爬坡段 ({detail.climbs.length})
+          </div>
+          {detail.climbs.length ? (
+            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+              {detail.climbs.map((c, i) => (
+                <button
+                  key={c.id}
+                  onClick={() => setSliceRange([c.start_sec, c.end_sec])}
+                  className="w-full rounded-lg border border-slate-800 bg-[#141923] p-2.5 text-left transition hover:border-cyan-500/50"
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-100">爬坡 #{i + 1}</span>
+                    <span className="font-mono text-emerald-300">
+                      +{c.elevation_gain_m.toFixed(0)}m · {c.avg_grade_pct}%
+                    </span>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-400">
+                    <span>{(c.distance_m / 1000).toFixed(2)} km</span>
+                    <span>VAM {c.vam}</span>
+                    <span className="text-cyan-300">{c.w_per_kg ? `${c.w_per_kg} W/kg` : '--'}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="py-12 text-center text-xs text-slate-500">
+              本场未检测到满足条件（爬升 ≥50m、距离 ≥500m、均坡 ≥3%）的爬坡段。
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Edit & Push to ICU Modal */}
       {editOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-md space-y-4 rounded-xl border border-slate-800 bg-[#0f131b] p-5">
@@ -386,169 +941,6 @@ export function ActivityLabPage() {
           </div>
         </div>
       )}
-
-      {/* KPI Ribbon */}
-      <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-6 lg:grid-cols-11">
-        {[
-          { label: '距离', val: `${(detail.distance_m / 1000).toFixed(1)} km` },
-          { label: '移动时长', val: formatDuration(detail.moving_time_sec) },
-          { label: '均速', val: `${(detail.avg_speed_mps * 3.6).toFixed(1)} kph` },
-          { label: '累计爬升', val: `${Math.round(detail.elevation_gain_m)} m`, cls: 'text-emerald-300' },
-          { label: 'Avg P', val: detail.avg_power ? `${Math.round(detail.avg_power)}W` : '--' },
-          { label: 'NP', val: detail.normalized_power ? `${Math.round(detail.normalized_power)}W` : '--', cls: 'text-cyan-300' },
-          { label: 'IF', val: detail.intensity_factor ?? '--' },
-          {
-            label: detail.tss_source === 'hr' ? 'hrTSS' : 'TSS',
-            val: detail.tss != null ? Math.round(detail.tss) : '--',
-            cls: 'text-amber-300',
-          },
-          { label: 'VI', val: detail.variability_index ?? '--' },
-          { label: 'EF', val: detail.efficiency_factor ?? '--' },
-          {
-            label: 'Pa:Hr',
-            val: detail.aerobic_decoupling_pct != null ? `${detail.aerobic_decoupling_pct}%` : '--',
-            cls: 'text-rose-300',
-          },
-        ].map((k) => (
-          <div key={k.label} className="rounded-lg border border-slate-800/80 bg-[#0f131b] px-3 py-2.5">
-            <div className="text-[10px] text-slate-500">{k.label}</div>
-            <div className={`mt-1 font-mono text-sm font-semibold tabular-nums ${k.cls || 'text-white'}`}>
-              {k.val}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Main Chart + Brush Slice Panel */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-9">
-          <div className="mb-2 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
-              <SlidersHorizontal className="h-3.5 w-3.5 text-cyan-400" />
-              多轴时序分析（在图表上水平拖拽可框选任意区间，实时回源 1Hz 聚合）
-            </div>
-            <div className="flex items-center gap-1 text-[11px]">
-              <span className="text-slate-500 mr-1">功率平滑:</span>
-              {[1, 3, 10, 30].map((v) => (
-                <button
-                  key={v}
-                  onClick={() => setSmooth(v)}
-                  className={`rounded px-2 py-0.5 font-mono ${
-                    smooth === v ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:bg-slate-800'
-                  }`}
-                >
-                  {v}s
-                </button>
-              ))}
-            </div>
-          </div>
-          <div ref={chartElRef} className="h-[340px] w-full" />
-        </div>
-
-        {/* Right 3 cols: Live 1Hz Brush Slice Metrics */}
-        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-3">
-          <div className="text-xs font-semibold text-white">区间框选 1Hz 高精分析</div>
-          {sliceData ? (
-            <div className="mt-3 space-y-2.5 font-mono text-xs tabular-nums">
-              <div className="rounded-lg bg-cyan-500/10 px-3 py-2 text-cyan-300">
-                {formatClock(sliceData.start_sec)} → {formatClock(sliceData.end_sec)} ({formatDuration(sliceData.duration_sec)})
-              </div>
-              {[
-                ['区间均功', sliceData.avg_power ? `${sliceData.avg_power} W` : '--'],
-                ['区间 NP', sliceData.normalized_power ? `${sliceData.normalized_power} W` : '--'],
-                ['功体比', sliceData.w_per_kg ? `${sliceData.w_per_kg} W/kg` : '--'],
-                ['VAM 爬升率', `${sliceData.vam} m/h`],
-                ['平均坡度', `${sliceData.avg_grade_pct}%`],
-                ['海拔净变化', `${sliceData.elevation_delta_m} m`],
-                ['区间距离', `${(sliceData.distance_m / 1000).toFixed(2)} km`],
-                ['区间均心率', sliceData.avg_hr ? `${sliceData.avg_hr} bpm` : '--'],
-                ['区间均速', `${sliceData.avg_speed_kph} kph`],
-              ].map(([k, v]) => (
-                <div key={k} className="flex items-center justify-between border-b border-slate-800/60 pb-1.5">
-                  <span className="font-sans text-slate-400">{k}</span>
-                  <span className="text-slate-100">{v}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="mt-8 text-center text-xs text-slate-500 leading-relaxed">
-              在左侧图表上按住鼠标左键水平框选任意片段（例如一段爬坡或间歇），即可毫秒级查看该区间的 1Hz 均功、W/kg、VAM 与平均坡度。
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Bottom Row: Map + Zones + Climbs */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Map */}
-        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-5">
-          <div className="mb-2 text-xs font-semibold text-white">轨迹地图 (WGS-84)</div>
-          {detail.simplified_polyline?.length ? (
-            <div ref={mapElRef} className="h-64 w-full overflow-hidden rounded-lg" />
-          ) : (
-            <div className="flex h-64 items-center justify-center rounded-lg bg-[#141923] text-xs text-slate-500">
-              无 GPS 轨迹（室内骑行台记录）
-            </div>
-          )}
-        </div>
-
-        {/* Power Zones */}
-        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-3">
-          <div className="mb-3 text-xs font-semibold text-white">功率 7 区间分布</div>
-          <div className="space-y-2">
-            {zoneLabels.map((lbl, idx) => {
-              const sec = pZones[idx] || 0
-              const pct = Math.round((sec / maxZoneSec) * 100)
-              return (
-                <div key={lbl} className="flex items-center gap-2 text-xs font-mono">
-                  <span className="w-6 text-slate-400">{lbl}</span>
-                  <div className="h-3 flex-1 overflow-hidden rounded bg-slate-800/80">
-                    <div
-                      className="h-full rounded"
-                      style={{ width: `${pct}%`, backgroundColor: zoneColors[idx] }}
-                    />
-                  </div>
-                  <span className="w-14 text-right text-[11px] text-slate-300">{formatDuration(sec)}</span>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-
-        {/* Auto-detected Climbs */}
-        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-4">
-          <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-white">
-            <Mountain className="h-4 w-4 text-emerald-400" /> 自动识别爬坡段 ({detail.climbs.length})
-          </div>
-          {detail.climbs.length ? (
-            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-              {detail.climbs.map((c, i) => (
-                <button
-                  key={c.id}
-                  onClick={() => setSliceRange([c.start_sec, c.end_sec])}
-                  className="w-full rounded-lg border border-slate-800 bg-[#141923] p-2.5 text-left transition hover:border-cyan-500/50"
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-100">爬坡 #{i + 1}</span>
-                    <span className="font-mono text-emerald-300">
-                      +{(c.elevation_gain_m).toFixed(0)}m · {c.avg_grade_pct}%
-                    </span>
-                  </div>
-                  <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-400">
-                    <span>{(c.distance_m / 1000).toFixed(2)} km</span>
-                    <span>VAM {c.vam}</span>
-                    <span className="text-cyan-300">{c.w_per_kg ? `${c.w_per_kg} W/kg` : '--'}</span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="py-12 text-center text-xs text-slate-500">
-              本场未检测到满足条件（爬升 ≥50m、距离 ≥500m、均坡 ≥3%）的爬坡段。
-            </div>
-          )}
-        </div>
-      </div>
     </div>
   )
 }

@@ -89,7 +89,7 @@ def client(tmp_path: Path, monkeypatch):
 def test_health_and_seeds(client: TestClient):
     r = client.get("/api/health")
     assert r.status_code == 200
-    assert r.json()["version"] == "0.1.1"
+    assert r.json()["version"] == "0.2.0"
 
     # Test AES-256-GCM vault credential storage
     sg = client.put("/api/integrations/garmin", json={"region": "cn", "personal_api_key": "GCDC_test_key"})
@@ -153,6 +153,25 @@ def test_fit_upload_dedup_slice_and_gcj02(client: TestClient):
     assert t_off.status_code == 200
     detail_off = client.get(f"/api/activities/{act_id}").json()
     assert abs(detail_off["start_lat"] - lat_before) < 1e-5
+
+    # v0.2.0: ICU-style single-ride analysis, Fitness, and Geo APIs
+    analysis = client.get(f"/api/activities/{act_id}/analysis").json()
+    assert len(analysis["intervals"]) >= 1
+    assert "60" in analysis["power_curve"]["activity_mmp"]
+
+    fit_sum = client.get("/api/fitness/summary?days=90&sport_scope=cycling").json()
+    assert len(fit_sum["pmc_series"]) >= 30
+    assert fit_sum["phenotype"]["archetype"]
+
+    fit_well = client.get("/api/fitness/wellness?days=30").json()
+    assert "readiness" in fit_well
+
+    geo_routes = client.get("/api/geo/routes").json()
+    assert geo_routes["count"] == 1
+    geo_climbs = client.get("/api/geo/climbs").json()
+    assert len(geo_climbs["climbs"]) >= 1
+    annual = client.get("/api/geo/annual-report?year=2026").json()
+    assert annual["summary"]["ride_count"] == 1
 
 
 def test_gpx_whitelist_and_hrtss(client: TestClient):

@@ -246,12 +246,20 @@ CREATE TABLE IF NOT EXISTS daily_wellness (
     date DATE PRIMARY KEY,
     sleep_score INTEGER,
     sleep_duration_sec INTEGER,
+    sleep_deep_sec INTEGER,
+    sleep_rem_sec INTEGER,
+    sleep_light_sec INTEGER,
+    sleep_awake_sec INTEGER,
     hrv_ms REAL,
+    hrv_baseline_low REAL,
+    hrv_baseline_high REAL,
     hrv_status TEXT,
     body_battery_high INTEGER,
     body_battery_low INTEGER,
     resting_hr INTEGER,
     stress_avg INTEGER,
+    training_readiness INTEGER,
+    training_status TEXT,
     vo2_max REAL,
     source TEXT DEFAULT 'garmin',
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -306,6 +314,20 @@ class Database:
                 conn.execute("ALTER TABLE activities ADD COLUMN external_garmin_id TEXT")
             if "external_icu_id" not in cols:
                 conn.execute("ALTER TABLE activities ADD COLUMN external_icu_id TEXT")
+            # Idempotent v0.2.0 column migrations on daily_wellness
+            wcols = {r["name"] for r in conn.execute("PRAGMA table_info(daily_wellness)").fetchall()}
+            for col_name, col_def in [
+                ("sleep_deep_sec", "INTEGER"),
+                ("sleep_rem_sec", "INTEGER"),
+                ("sleep_light_sec", "INTEGER"),
+                ("sleep_awake_sec", "INTEGER"),
+                ("hrv_baseline_low", "REAL"),
+                ("hrv_baseline_high", "REAL"),
+                ("training_readiness", "INTEGER"),
+                ("training_status", "TEXT"),
+            ]:
+                if col_name not in wcols:
+                    conn.execute(f"ALTER TABLE daily_wellness ADD COLUMN {col_name} {col_def}")
             # Ensure default physiological profile exists
             row = conn.execute("SELECT COUNT(*) AS cnt FROM physiological_profiles").fetchone()
             if row["cnt"] == 0:

@@ -163,6 +163,23 @@ export const api = {
   getSlice: (id: number, startSec: number, endSec: number) =>
     request<any>(`/api/activities/${id}/slice?start_sec=${startSec}&end_sec=${endSec}`),
 
+  getActivityAnalysis: (id: number) => request<any>(`/api/activities/${id}/analysis`),
+
+  getFitnessSummary: (days = 90, sportScope = 'cycling') =>
+    request<any>(`/api/fitness/summary?days=${days}&sport_scope=${sportScope}`),
+
+  getFitnessWellness: (days = 90) =>
+    request<any>(`/api/fitness/wellness?days=${days}`),
+
+  getGeoRoutes: (year = 'all') =>
+    request<any>(`/api/geo/routes?year=${year}`),
+
+  getGeoClimbs: (sortBy = 'vam', limit = 100) =>
+    request<any>(`/api/geo/climbs?sort_by=${sortBy}&limit=${limit}`),
+
+  getAnnualReport: (year: number) =>
+    request<any>(`/api/geo/annual-report?year=${year}`),
+
   toggleGcj02: (id: number, coordMode: 'wgs84' | 'gcj02_to_wgs84' | 'wgs84_to_gcj02') =>
     request<any>(`/api/activities/${id}/gcj02`, {
       method: 'POST',

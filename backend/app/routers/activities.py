@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from app.deps import get_db
 from app.engine.ingest import ingest_file, toggle_activity_gcj02
-from app.engine.metrics import compute_np, lttb_indices
+from app.engine.metrics import MMP_DURATIONS, compute_np, detect_intervals, lttb_indices
 
 router = APIRouter(prefix="/api/activities", tags=["activities"])
 
@@ -214,6 +214,79 @@ def get_activity_streams(
             "w_prime_bal": _clean_list(sub["w_prime_bal"].to_numpy(dtype=np.float64), 0),
             "lat": _clean_list(sub["lat"].to_numpy(dtype=np.float64), 6),
             "lng": _clean_list(sub["lng"].to_numpy(dtype=np.float64), 6),
+        },
+    }
+
+
+@router.get("/{activity_id}/analysis")
+def get_activity_analysis(activity_id: int):
+    """Intervals.icu-style single-ride analysis package:
+    - Auto-detected WORK/RECOVERY intervals
+    - Activity MMP vs 90-day & All-time best MMP (with PR flags)
+    """
+    from datetime import date, timedelta
+
+    db = get_db()
+    with db.connect() as conn:
+        row = conn.execute(
+            """
+            SELECT id, parquet_file_path, ftp_snapshot, weight_snapshot, mmp_json, start_time
+            FROM activities WHERE id = ?
+            """,
+            (activity_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="活动不存在")
+
+        act_mmp = json.loads(row["mmp_json"]) if row["mmp_json"] else {}
+        cutoff_90 = (date.today() - timedelta(days=90)).isoformat()
+        all_rows = conn.execute(
+            """
+            SELECT id, DATE(start_time) AS d, mmp_json
+            FROM activities
+            WHERE record_status = 'active' AND sport_type = 'cycling' AND mmp_json IS NOT NULL
+            """
+        ).fetchall()
+
+    best_90d: dict[str, float] = {}
+    best_all: dict[str, float] = {}
+    best_other_all: dict[str, float] = {}
+    for r in all_rows:
+        try:
+            m = json.loads(r["mmp_json"])
+        except Exception:
+            continue
+        for k, v in m.items():
+            fv = float(v)
+            if fv > best_all.get(k, 0.0):
+                best_all[k] = fv
+            if r["id"] != activity_id and fv > best_other_all.get(k, 0.0):
+                best_other_all[k] = fv
+            if r["d"] >= cutoff_90 and fv > best_90d.get(k, 0.0):
+                best_90d[k] = fv
+
+    pr_durations = [
+        str(d)
+        for d in MMP_DURATIONS
+        if str(d) in act_mmp and float(act_mmp[str(d)]) > 0 and float(act_mmp[str(d)]) >= best_other_all.get(str(d), 0.0)
+    ]
+
+    intervals = []
+    p_path = Path(row["parquet_file_path"])
+    if p_path.exists():
+        df = pq.read_table(str(p_path)).to_pandas()
+        ftp_w = float(row["ftp_snapshot"] or 250.0)
+        weight_kg = float(row["weight_snapshot"] or 68.0)
+        intervals = detect_intervals(df, ftp_w, weight_kg)
+
+    return {
+        "intervals": intervals,
+        "power_curve": {
+            "durations": MMP_DURATIONS,
+            "activity_mmp": act_mmp,
+            "best_90d_mmp": best_90d,
+            "best_all_mmp": best_all,
+            "pr_durations": pr_durations,
         },
     }
 

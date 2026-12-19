@@ -5,6 +5,7 @@ import { Upload, ArrowRight, Flame, Mountain, Clock, Route, Calendar, Trophy, Re
 import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
 import { WorkoutChartSvg } from '@/components/WorkoutChartSvg'
+import { EChartBox } from '@/components/EChartBox'
 
 export function OverviewPage() {
   const [period, setPeriod] = useState<'week' | 'month' | 'year' | 'all'>('week')
@@ -171,57 +172,89 @@ export function OverviewPage() {
         </div>
       )}
 
-      {/* Recovery & Wellness Card (Garmin + ICU) */}
+      {/* Recovery & Wellness Card (Garmin + ICU 14-day fused trend) */}
       {(() => {
-        const latestW = data?.wellness?.length ? data.wellness[data.wellness.length - 1] : null
+        const wSeries: any[] = data?.wellness || []
+        const latestW = wSeries.length ? wSeries[wSeries.length - 1] : null
         if (!latestW) return null
+        const miniOpt = {
+          backgroundColor: 'transparent',
+          tooltip: { trigger: 'axis' as const, backgroundColor: '#0f131b', borderColor: '#1e293b', textStyle: { color: '#e2e8f0', fontSize: 10 } },
+          grid: { left: 26, right: 26, top: 10, bottom: 20 },
+          xAxis: { type: 'category' as const, data: wSeries.map((x) => x.date.slice(5)), axisLabel: { color: '#64748b', fontSize: 9 }, axisLine: { show: false }, axisTick: { show: false } },
+          yAxis: [
+            { type: 'value' as const, max: 100, show: false },
+            { type: 'value' as const, scale: true, show: false },
+          ],
+          series: [
+            { name: '_bb_lo', type: 'bar' as const, stack: 'bb', itemStyle: { color: 'transparent' }, data: wSeries.map((x) => x.body_battery_low ?? 0), silent: true },
+            {
+              name: 'Body Battery',
+              type: 'bar' as const,
+              stack: 'bb',
+              barMaxWidth: 10,
+              itemStyle: { color: 'rgba(16,185,129,0.55)', borderRadius: [3, 3, 3, 3] },
+              data: wSeries.map((x) =>
+                x.body_battery_high != null && x.body_battery_low != null
+                  ? Math.max(2, x.body_battery_high - x.body_battery_low)
+                  : null
+              ),
+            },
+            { name: 'HRV (ms)', type: 'line' as const, yAxisIndex: 1, smooth: 0.3, symbolSize: 4, lineStyle: { width: 2, color: '#22d3ee' }, itemStyle: { color: '#22d3ee' }, data: wSeries.map((x) => x.hrv_ms ?? null) },
+          ],
+        }
         return (
           <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-sm font-semibold text-white">
-                <HeartPulse className="h-4 w-4 text-emerald-400" /> 恢复与身体状态
-              </span>
-              <span className="font-mono text-[11px] text-slate-500">
-                最新记录 {latestW.date} ({latestW.source})
-              </span>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="flex items-center gap-1.5 text-sm font-semibold text-white">
+                  <HeartPulse className="h-4 w-4 text-emerald-400" /> 恢复与身体状态
+                </span>
+                {latestW.hrv_status && (
+                  <span className="text-xs font-medium text-emerald-400">{latestW.hrv_status}</span>
+                )}
+              </div>
+              <Link to="/fitness" className="text-xs text-cyan-400 hover:text-cyan-300">
+                深度恢复图表 →
+              </Link>
             </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono tabular-nums">
-              <div className="rounded-lg bg-[#141923] p-3">
-                <div className="font-sans text-[11px] text-slate-400">夜间 HRV</div>
-                <div className="mt-1 flex items-baseline gap-2">
-                  <span className="text-lg font-semibold text-cyan-300">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-center">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono tabular-nums lg:col-span-7">
+                <div className="rounded-lg bg-[#141923] p-3">
+                  <div className="font-sans text-[11px] text-slate-400">夜间 HRV</div>
+                  <div className="mt-1 text-lg font-semibold text-cyan-300">
                     {latestW.hrv_ms != null ? `${Math.round(latestW.hrv_ms)} ms` : '--'}
-                  </span>
-                  {latestW.hrv_status && (
-                    <span className="font-sans text-[10px] text-emerald-400">{latestW.hrv_status}</span>
-                  )}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[#141923] p-3">
+                  <div className="font-sans text-[11px] text-slate-400">Body Battery</div>
+                  <div className="mt-0.5 flex flex-col leading-tight">
+                    <span className="text-base font-semibold text-emerald-300">
+                      {latestW.body_battery_high ?? '--'}
+                    </span>
+                    <span className="text-base font-semibold text-amber-300">
+                      {latestW.body_battery_low ?? '--'}
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[#141923] p-3">
+                  <div className="font-sans text-[11px] text-slate-400">睡眠质量</div>
+                  <div className="mt-1 text-lg font-semibold text-white">
+                    {latestW.sleep_score ?? '--'}
+                    <span className="ml-1.5 text-xs font-normal text-slate-400">
+                      {latestW.sleep_duration_sec ? formatDuration(latestW.sleep_duration_sec) : ''}
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[#141923] p-3">
+                  <div className="font-sans text-[11px] text-slate-400">静息心率</div>
+                  <div className="mt-1 text-lg font-semibold text-rose-300">
+                    {latestW.resting_hr != null ? `${latestW.resting_hr} bpm` : '--'}
+                  </div>
                 </div>
               </div>
-              <div className="rounded-lg bg-[#141923] p-3">
-                <div className="font-sans text-[11px] text-slate-400">Body Battery 峰/谷</div>
-                <div className="mt-1 flex flex-col leading-tight">
-                  <span className="text-sm font-semibold text-emerald-300">
-                    {latestW.body_battery_high ?? '--'}
-                  </span>
-                  <span className="text-sm font-semibold text-amber-300">
-                    {latestW.body_battery_low ?? '--'}
-                  </span>
-                </div>
-              </div>
-              <div className="rounded-lg bg-[#141923] p-3">
-                <div className="font-sans text-[11px] text-slate-400">睡眠质量</div>
-                <div className="mt-1 text-lg font-semibold text-white">
-                  {latestW.sleep_score ?? '--'}
-                  <span className="ml-1.5 text-xs font-normal text-slate-400">
-                    {latestW.sleep_duration_sec ? formatDuration(latestW.sleep_duration_sec) : ''}
-                  </span>
-                </div>
-              </div>
-              <div className="rounded-lg bg-[#141923] p-3">
-                <div className="font-sans text-[11px] text-slate-400">静息心率</div>
-                <div className="mt-1 text-lg font-semibold text-rose-300">
-                  {latestW.resting_hr != null ? `${latestW.resting_hr} bpm` : '--'}
-                </div>
+              <div className="lg:col-span-5">
+                <EChartBox option={miniOpt} height={105} />
               </div>
             </div>
           </div>

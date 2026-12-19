@@ -5,6 +5,8 @@ import { OverviewPage } from './features/overview/OverviewPage'
 import { CalendarPage } from './features/calendar/CalendarPage'
 import { DataListPage } from './features/data/DataListPage'
 import { ActivityLabPage } from './features/data/ActivityLabPage'
+import { FitnessPage } from './features/fitness/FitnessPage'
+import { GeoPage } from './features/geo/GeoPage'
 import { SettingsPage } from './features/settings/SettingsPage'
 import { ComingSoonPage } from './features/ComingSoonPage'
 
@@ -24,26 +26,8 @@ export function App() {
             <Route path="/calendar" element={<CalendarPage />} />
             <Route path="/data" element={<DataListPage />} />
             <Route path="/data/:id" element={<ActivityLabPage />} />
-            <Route
-              path="/fitness"
-              element={
-                <ComingSoonPage
-                  moduleName="04 · Fitness"
-                  title="长期体能与能力模型 (PMC / MMP)"
-                  description="包含未来 30 天虚线体能预测曲线（支持仅骑行/全运动切换）、全周期峰值功率 MMP 曲线、eFTP 拟合与四维车手能力雷达。"
-                />
-              }
-            />
-            <Route
-              path="/geo"
-              element={
-                <ComingSoonPage
-                  moduleName="05 · Geo"
-                  title="地图轨迹与地理空间中心"
-                  description="包含个人全局热力图（支持本地 .pmtiles 离线瓦片）、整场路线与同山头爬坡段双层聚类及 Time Gap 幽灵对比。"
-                />
-              }
-            />
+            <Route path="/fitness" element={<FitnessPage />} />
+            <Route path="/geo" element={<GeoPage />} />
             <Route
               path="/trainer"
               element={

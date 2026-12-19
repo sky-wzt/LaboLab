@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-APP_VERSION = "0.1.1"
+APP_VERSION = "0.2.0"
 DEFAULT_HOST = os.environ.get("LABOLAB_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("LABOLAB_PORT", "8765"))
 

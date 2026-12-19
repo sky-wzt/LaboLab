@@ -18,8 +18,8 @@ const NAV_GROUPS = [
       { to: '/', label: 'Overview', cn: '总览', icon: LayoutDashboard, ready: true },
       { to: '/calendar', label: 'Calendar', cn: '日历', icon: CalendarDays, ready: true },
       { to: '/data', label: 'Data', cn: '数据', icon: Database, ready: true },
-      { to: '/fitness', label: 'Fitness', cn: '体能', icon: Activity, ready: false },
-      { to: '/geo', label: 'Geo', cn: '地理', icon: Map, ready: false },
+      { to: '/fitness', label: 'Fitness', cn: '体能', icon: Activity, ready: true },
+      { to: '/geo', label: 'Geo', cn: '地理', icon: Map, ready: true },
     ],
   },
   {
@@ -61,7 +61,7 @@ export function SidebarLayout() {
           />
           <div>
             <div className="text-sm font-semibold tracking-tight text-white">Labolab</div>
-            <div className="text-[10px] font-mono text-slate-400">v0.1.1 · Local Lab</div>
+            <div className="text-[10px] font-mono text-slate-400">v0.2.0 · Local Lab</div>
           </div>
         </div>
 

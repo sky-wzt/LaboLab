@@ -369,3 +369,103 @@ def summarize_activity(
         "zones": zones,
         "climbs": climbs,
     }
+
+
+def detect_intervals(df: pd.DataFrame, ftp_w: float, weight_kg: float) -> list[dict[str, Any]]:
+    """Intervals.icu-style automatic WORK / RECOVERY interval detector from 1Hz Parquet."""
+    if df.empty or len(df) < 60 or df["power"].isna().all():
+        return []
+    p_raw = df["power"].fillna(0.0).to_numpy(dtype=np.float64)
+    hr_raw = df["heart_rate"].to_numpy(dtype=np.float64)
+    cad_raw = df["cadence"].to_numpy(dtype=np.float64)
+    elapsed = df["elapsed_sec"].to_numpy(dtype=np.int64)
+    dist = df["distance"].ffill().fillna(0.0).to_numpy(dtype=np.float64)
+    alt = df["altitude"].interpolate(limit_direction="both").to_numpy(dtype=np.float64)
+
+    # 15s smoothed power to classify WORK (>= 80% FTP) vs RECOVERY
+    k = min(15, len(p_raw))
+    smooth_p = np.convolve(p_raw, np.ones(k) / k, mode="same")
+    threshold = max(100.0, float(ftp_w) * 0.80)
+    is_work = smooth_p >= threshold
+
+    # Extract contiguous work runs >= 30s, merging gaps <= 15s
+    raw_runs: list[list[int]] = []
+    n = len(is_work)
+    i = 0
+    while i < n:
+        if is_work[i]:
+            s = i
+            while i < n and is_work[i]:
+                i += 1
+            e = i - 1
+            if raw_runs and (s - raw_runs[-1][1]) <= 15:
+                raw_runs[-1][1] = e
+            else:
+                raw_runs.append([s, e])
+        else:
+            i += 1
+
+    work_runs = [(s, e) for s, e in raw_runs if (e - s + 1) >= 30]
+    if not work_runs:
+        # Fallback: split steady ride into 10-minute laps (max 12) so user still gets a clean table
+        step = max(300, len(df) // 8)
+        segments = [("WORK", s, min(n - 1, s + step - 1)) for s in range(0, n, step) if min(n - 1, s + step - 1) - s >= 60]
+    else:
+        segments: list[tuple[str, int, int]] = []
+        cursor = 0
+        for s, e in work_runs:
+            if s - cursor >= 30:
+                segments.append(("RECOVERY", cursor, s - 1))
+            segments.append(("WORK", s, e))
+            cursor = e + 1
+        if n - cursor >= 30:
+            segments.append(("RECOVERY", cursor, n - 1))
+
+    out: list[dict[str, Any]] = []
+    work_idx = 0
+    rec_idx = 0
+    for kind, s, e in segments[:40]:
+        dur = int(e - s + 1)
+        p_seg = p_raw[s : e + 1]
+        h_seg = hr_raw[s : e + 1]
+        c_seg = cad_raw[s : e + 1]
+        avg_p = round(float(np.mean(p_seg)), 1)
+        np_p = compute_np(p_seg) or avg_p
+        pct_ftp = round((avg_p / ftp_w) * 100.0, 1) if ftp_w > 0 else 0.0
+        wkg = round(avg_p / weight_kg, 2) if weight_kg > 0 else None
+        avg_hr = int(round(float(np.nanmean(h_seg)))) if not np.all(np.isnan(h_seg)) else None
+        max_hr = int(round(float(np.nanmax(h_seg)))) if not np.all(np.isnan(h_seg)) else None
+        valid_c = c_seg[(~np.isnan(c_seg)) & (c_seg > 0)]
+        avg_cad = int(round(float(np.mean(valid_c)))) if len(valid_c) > 0 else None
+        dec = compute_aerobic_decoupling(p_seg, h_seg) if dur >= 300 else None
+        d_m = round(float(dist[e] - dist[s]), 1)
+        elev_d = round(float(alt[e] - alt[s]), 1) if not (np.isnan(alt[e]) or np.isnan(alt[s])) else 0.0
+
+        if kind == "WORK":
+            work_idx += 1
+            label = f"发力 #{work_idx}"
+        else:
+            rec_idx += 1
+            label = f"恢复 #{rec_idx}"
+
+        out.append(
+            {
+                "index": len(out) + 1,
+                "type": kind,
+                "label": label,
+                "start_sec": int(elapsed[s]),
+                "end_sec": int(elapsed[e]),
+                "duration_sec": dur,
+                "distance_m": d_m,
+                "elevation_delta_m": elev_d,
+                "avg_power": avg_p,
+                "normalized_power": round(np_p, 1),
+                "pct_ftp": pct_ftp,
+                "w_per_kg": wkg,
+                "avg_hr": avg_hr,
+                "max_hr": max_hr,
+                "avg_cadence": avg_cad,
+                "decoupling_pct": dec,
+            }
+        )
+    return out
