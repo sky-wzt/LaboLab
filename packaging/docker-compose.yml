@@ -1,0 +1,13 @@
+services:
+  labolab:
+    build:
+      context: ..
+      dockerfile: packaging/Dockerfile
+    container_name: labolab
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    volumes:
+      - ../labolab_data:/app/labolab_data
+    environment:
+      - LABOLAB_DATA_DIR=/app/labolab_data

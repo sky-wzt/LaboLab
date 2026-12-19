@@ -1,0 +1,836 @@
+import { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  Copy,
+  Trash2,
+  Library,
+  Trophy,
+  StickyNote,
+  Unlink,
+  Download,
+  AlertTriangle,
+  RefreshCw,
+} from 'lucide-react'
+import { api, type ActivitySummary, type CalendarItem, type WeeklyRollup, type WorkoutTemplate } from '@/lib/api'
+import { addDays, formatDuration, getMonday, toIsoDate } from '@/lib/format'
+import { WorkoutChartSvg } from '@/components/WorkoutChartSvg'
+import { WorkoutBuilderModal } from './WorkoutBuilderModal'
+
+const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+export function CalendarPage() {
+  const qc = useQueryClient()
+  const [viewMode, setViewMode] = useState<'month' | 'week'>('month')
+  const [cursorDate, setCursorDate] = useState(() => new Date())
+  const [sportScope, setSportScope] = useState<'cycling' | 'all'>('cycling')
+  const [showLibrary, setShowLibrary] = useState(true)
+  const [libSearch, setLibSearch] = useState('')
+
+  // Modals / Drawers
+  const [builderOpen, setBuilderOpen] = useState(false)
+  const [builderTargetDate, setBuilderTargetDate] = useState<string>(toIsoDate(new Date()))
+  const [builderEditItem, setBuilderEditItem] = useState<CalendarItem | null>(null)
+  const [selectedItem, setSelectedItem] = useState<CalendarItem | null>(null)
+  const [copyWeekModal, setCopyWeekModal] = useState<{ src: string; target: string; scale: number } | null>(null)
+  const [noteModalDate, setNoteModalDate] = useState<string | null>(null)
+  const [noteForm, setNoteForm] = useState({ item_type: 'note', title: '', race_priority: 'A', note_tag: 'fatigue' })
+
+  // Compute Monday-aligned grid range
+  const { startIso, endIso, weeks } = useMemo(() => {
+    let gridStart: Date
+    let numWeeks: number
+    if (viewMode === 'week') {
+      gridStart = getMonday(cursorDate)
+      numWeeks = 1
+    } else {
+      const firstOfMonth = new Date(cursorDate.getFullYear(), cursorDate.getMonth(), 1)
+      gridStart = getMonday(firstOfMonth)
+      numWeeks = 5
+      // Include 6th week if month spans 6 calendar rows
+      const lastDay = addDays(gridStart, 34)
+      const monthEnd = new Date(cursorDate.getFullYear(), cursorDate.getMonth() + 1, 0)
+      if (lastDay < monthEnd) numWeeks = 6
+    }
+    const wkArr: Date[][] = []
+    for (let w = 0; w < numWeeks; w++) {
+      const row: Date[] = []
+      for (let d = 0; d < 7; d++) {
+        row.push(addDays(gridStart, w * 7 + d))
+      }
+      wkArr.push(row)
+    }
+    return {
+      startIso: toIsoDate(gridStart),
+      endIso: toIsoDate(addDays(gridStart, numWeeks * 7 - 1)),
+      weeks: wkArr,
+    }
+  }, [cursorDate, viewMode])
+
+  const { data: calData } = useQuery({
+    queryKey: ['calendar', startIso, endIso, sportScope],
+    queryFn: () => api.getCalendarRange(startIso, endIso, sportScope),
+  })
+
+  const { data: workouts } = useQuery({
+    queryKey: ['workouts', libSearch],
+    queryFn: () => api.listWorkouts('all', libSearch),
+  })
+
+  const invalidateAll = () => {
+    qc.invalidateQueries({ queryKey: ['calendar'] })
+    qc.invalidateQueries({ queryKey: ['workouts'] })
+    qc.invalidateQueries({ queryKey: ['overview'] })
+  }
+
+  const moveItemMut = useMutation({
+    mutationFn: ({ id, target_date }: { id: number; target_date: string }) =>
+      api.patchCalendarItem(id, { target_date }),
+    onSuccess: invalidateAll,
+  })
+
+  const dropTemplateMut = useMutation({
+    mutationFn: ({ template, target_date }: { template: WorkoutTemplate; target_date: string }) =>
+      api.createCalendarItem({
+        target_date,
+        item_type: 'workout',
+        title: template.title,
+        source_workout_id: template.id,
+      }),
+    onSuccess: invalidateAll,
+  })
+
+  const deleteItemMut = useMutation({
+    mutationFn: (id: number) => api.deleteCalendarItem(id),
+    onSuccess: () => {
+      setSelectedItem(null)
+      invalidateAll()
+    },
+  })
+
+  const unpairMut = useMutation({
+    mutationFn: (id: number) => api.unpairCalendarItem(id),
+    onSuccess: () => {
+      setSelectedItem(null)
+      invalidateAll()
+    },
+  })
+
+  const copyWeekMut = useMutation({
+    mutationFn: (body: { source_week_start: string; target_week_start: string; intensity_scale: number }) =>
+      api.copyWeek(body),
+    onSuccess: () => {
+      setCopyWeekModal(null)
+      invalidateAll()
+    },
+  })
+
+  const clearWeekMut = useMutation({
+    mutationFn: (ws: string) => api.clearWeekUnlinked(ws),
+    onSuccess: invalidateAll,
+  })
+
+  const syncIcuCalMut = useMutation({
+    mutationFn: () => api.syncIcuCalendar(),
+    onSuccess: (r) => {
+      invalidateAll()
+      alert(`Intervals.icu 日历同步完成：新增 ${r.imported} 项，跳过 ${r.skipped} 项`)
+    },
+    onError: (e: any) => alert(`同步失败：${e.message}`),
+  })
+
+  const createNoteMut = useMutation({
+    mutationFn: () =>
+      api.createCalendarItem({
+        target_date: noteModalDate!,
+        item_type: noteForm.item_type,
+        title: noteForm.title || (noteForm.item_type === 'race' ? '目标赛事' : '状态备注'),
+        race_priority: noteForm.item_type === 'race' ? noteForm.race_priority : undefined,
+        note_tag: noteForm.item_type === 'note' ? noteForm.note_tag : undefined,
+      }),
+    onSuccess: () => {
+      setNoteModalDate(null)
+      setNoteForm({ item_type: 'note', title: '', race_priority: 'A', note_tag: 'fatigue' })
+      invalidateAll()
+    },
+  })
+
+  const itemsByDate = useMemo(() => {
+    const map: Record<string, CalendarItem[]> = {}
+    for (const it of calData?.items || []) {
+      if (it.item_type === 'block') continue
+      ;(map[it.target_date] ||= []).push(it)
+    }
+    return map
+  }, [calData])
+
+  const actsByDate = useMemo(() => {
+    const map: Record<string, ActivitySummary[]> = {}
+    for (const a of calData?.unlinked_activities || []) {
+      const d = a.start_time.slice(0, 10)
+      ;(map[d] ||= []).push(a)
+    }
+    return map
+  }, [calData])
+
+  const rollupByWeek = useMemo(() => {
+    const map: Record<string, WeeklyRollup> = {}
+    for (const r of calData?.weekly_rollups || []) {
+      map[r.week_start] = r
+    }
+    return map
+  }, [calData])
+
+  const todayIso = toIsoDate(new Date())
+
+  const shiftPeriod = (dir: -1 | 1) => {
+    if (viewMode === 'week') {
+      setCursorDate((d) => addDays(d, dir * 7))
+    } else {
+      setCursorDate((d) => new Date(d.getFullYear(), d.getMonth() + dir, 1))
+    }
+  }
+
+  const handleDropOnDate = (e: React.DragEvent, targetDate: string) => {
+    e.preventDefault()
+    const raw = e.dataTransfer.getData('application/json')
+    if (!raw) return
+    try {
+      const payload = JSON.parse(raw)
+      if (payload.kind === 'calendar_item') {
+        moveItemMut.mutate({ id: payload.id, target_date: targetDate })
+      } else if (payload.kind === 'workout_template') {
+        dropTemplateMut.mutate({ template: payload.template, target_date: targetDate })
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return (
+    <div className="flex h-full overflow-hidden">
+      {/* Main Calendar Area */}
+      <div className="flex flex-1 flex-col overflow-hidden p-5">
+        {/* Toolbar */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <h1 className="text-xl font-semibold text-white">Calendar 训练日历</h1>
+            <div className="flex items-center rounded-lg border border-slate-800 bg-[#0f131b]">
+              <button onClick={() => shiftPeriod(-1)} className="p-1.5 text-slate-400 hover:text-white">
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="px-3 font-mono text-xs font-medium text-slate-200">
+                {cursorDate.getFullYear()} 年 {cursorDate.getMonth() + 1} 月
+              </span>
+              <button onClick={() => shiftPeriod(1)} className="p-1.5 text-slate-400 hover:text-white">
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+            <button
+              onClick={() => setCursorDate(new Date())}
+              className="rounded-lg border border-slate-800 bg-[#0f131b] px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
+            >
+              今天
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
+              <button
+                onClick={() => setViewMode('month')}
+                className={`rounded-md px-2.5 py-1 ${viewMode === 'month' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
+              >
+                月视图
+              </button>
+              <button
+                onClick={() => setViewMode('week')}
+                className={`rounded-md px-2.5 py-1 ${viewMode === 'week' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
+              >
+                周视图
+              </button>
+            </div>
+
+            <div className="flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
+              <button
+                onClick={() => setSportScope('cycling')}
+                className={`rounded-md px-2 py-1 ${sportScope === 'cycling' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'}`}
+              >
+                仅骑行
+              </button>
+              <button
+                onClick={() => setSportScope('all')}
+                className={`rounded-md px-2 py-1 ${sportScope === 'all' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'}`}
+              >
+                全运动
+              </button>
+            </div>
+
+            <button
+              disabled={syncIcuCalMut.isPending}
+              onClick={() => syncIcuCalMut.mutate()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5 text-xs text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncIcuCalMut.isPending ? 'animate-spin' : ''}`} />
+              同步 ICU 日历
+            </button>
+
+            <button
+              onClick={() => {
+                setBuilderEditItem(null)
+                setBuilderTargetDate(todayIso)
+                setBuilderOpen(true)
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
+            >
+              <Plus className="h-3.5 w-3.5" /> 新建课表
+            </button>
+
+            <button
+              onClick={() => setShowLibrary((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
+                showLibrary
+                  ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                  : 'border-slate-800 bg-[#0f131b] text-slate-400'
+              }`}
+            >
+              <Library className="h-3.5 w-3.5" /> 课表库
+            </button>
+          </div>
+        </div>
+
+        {/* Calendar Grid Header */}
+        <div className="grid grid-cols-8 gap-1.5 pb-1.5 text-center text-[11px] font-medium text-slate-400">
+          {WEEKDAYS.map((w) => (
+            <div key={w}>{w}</div>
+          ))}
+          <div className="text-cyan-400">周汇总 (Mon–Sun)</div>
+        </div>
+
+        {/* Weeks Rows */}
+        <div className="flex-1 space-y-1.5 overflow-y-auto pr-1">
+          {weeks.map((weekDays) => {
+            const wsIso = toIsoDate(weekDays[0])
+            const rollup = rollupByWeek[wsIso]
+            return (
+              <div key={wsIso} className="grid grid-cols-8 gap-1.5">
+                {weekDays.map((d) => {
+                  const iso = toIsoDate(d)
+                  const isToday = iso === todayIso
+                  const inMonth = d.getMonth() === cursorDate.getMonth() || viewMode === 'week'
+                  const dayItems = itemsByDate[iso] || []
+                  const dayActs = actsByDate[iso] || []
+
+                  // Sort priority: race > note > workout
+                  const sortedItems = [...dayItems].sort((a, b) => {
+                    const rank = { race: 0, note: 1, workout: 2, block: 3 }
+                    return rank[a.item_type] - rank[b.item_type]
+                  })
+
+                  return (
+                    <div
+                      key={iso}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => handleDropOnDate(e, iso)}
+                      className={`group flex min-h-[124px] flex-col rounded-lg border p-1.5 transition ${
+                        isToday
+                          ? 'border-cyan-500/60 bg-cyan-500/5'
+                          : inMonth
+                          ? 'border-slate-800/80 bg-[#0f131b]'
+                          : 'border-slate-800/40 bg-[#0b0e14] opacity-55'
+                      }`}
+                    >
+                      {/* Date number + quick add */}
+                      <div className="mb-1 flex items-center justify-between">
+                        <span
+                          className={`font-mono text-[11px] ${
+                            isToday ? 'font-bold text-cyan-300' : 'text-slate-400'
+                          }`}
+                        >
+                          {d.getDate()}
+                        </span>
+                        <div className="flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                          <button
+                            title="排入课表"
+                            onClick={() => {
+                              setBuilderEditItem(null)
+                              setBuilderTargetDate(iso)
+                              setBuilderOpen(true)
+                            }}
+                            className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                          >
+                            <Plus className="h-3 w-3" />
+                          </button>
+                          <button
+                            title="添加赛事/备注"
+                            onClick={() => setNoteModalDate(iso)}
+                            className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-amber-300"
+                          >
+                            <StickyNote className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Cards */}
+                      <div className="space-y-1">
+                        {sortedItems.map((it) => {
+                          if (it.item_type === 'race') {
+                            return (
+                              <div
+                                key={it.id}
+                                onClick={() => setSelectedItem(it)}
+                                className="flex cursor-pointer items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200"
+                              >
+                                <Trophy className="h-3 w-3 shrink-0 text-amber-400" />
+                                <span className="truncate">
+                                  [{it.race_priority || 'A'}] {it.title}
+                                </span>
+                              </div>
+                            )
+                          }
+                          if (it.item_type === 'note') {
+                            return (
+                              <div
+                                key={it.id}
+                                onClick={() => setSelectedItem(it)}
+                                className="cursor-pointer truncate rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300"
+                              >
+                                • {it.title}
+                              </div>
+                            )
+                          }
+
+                          // Paired Merged Card (Plan + Actual)
+                          if (it.linked_activity) {
+                            const act = it.linked_activity
+                            const barColor =
+                              it.compliance_status === 'green'
+                                ? 'bg-emerald-400'
+                                : it.compliance_status === 'yellow'
+                                ? 'bg-amber-400'
+                                : 'bg-rose-400'
+                            return (
+                              <div
+                                key={it.id}
+                                onClick={() => setSelectedItem(it)}
+                                title={`计划 ${Math.round(it.planned_tss)} TSS → 实际 ${Math.round(act.tss ?? 0)} TSS (${it.compliance_pct ?? '--'}%)`}
+                                className="cursor-pointer overflow-hidden rounded-md border border-slate-700 bg-[#161c28] hover:border-cyan-400/60"
+                              >
+                                <div className={`h-1 w-full ${barColor}`} />
+                                <div className="p-1.5">
+                                  <div className="flex items-center justify-between gap-1 text-[11px]">
+                                    <span className="truncate font-medium text-white">{act.title}</span>
+                                    {it.compliance_pct != null && (
+                                      <span className="shrink-0 font-mono text-[9px] text-emerald-300">
+                                        {Math.round(it.compliance_pct)}%
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="mt-0.5 flex items-center justify-between font-mono text-[10px] text-slate-400">
+                                    <span>{formatDuration(act.moving_time_sec)}</span>
+                                    <span className="text-amber-300">{Math.round(act.tss ?? 0)} TSS</span>
+                                  </div>
+                                </div>
+                              </div>
+                            )
+                          }
+
+                          // Unpaired Planned Workout Card (dashed)
+                          return (
+                            <div
+                              key={it.id}
+                              draggable
+                              onDragStart={(e) => {
+                                e.dataTransfer.setData(
+                                  'application/json',
+                                  JSON.stringify({ kind: 'calendar_item', id: it.id })
+                                )
+                              }}
+                              onClick={() => setSelectedItem(it)}
+                              className="cursor-grab rounded-md border border-dashed border-cyan-500/45 bg-cyan-500/5 p-1.5 hover:border-cyan-400"
+                            >
+                              <div className="truncate text-[11px] font-medium text-cyan-200">{it.title}</div>
+                              <div className="my-1">
+                                <WorkoutChartSvg stepsDoc={it.steps} height={20} />
+                              </div>
+                              <div className="flex items-center justify-between font-mono text-[10px] text-slate-400">
+                                <span>{formatDuration(it.planned_duration_sec)}</span>
+                                <span className="text-cyan-300">~{Math.round(it.planned_tss)} TSS</span>
+                              </div>
+                            </div>
+                          )
+                        })}
+
+                        {/* Unlinked Actual Activities */}
+                        {dayActs.map((a) => (
+                          <Link
+                            key={a.id}
+                            to={`/data/${a.id}`}
+                            className="block rounded-md border border-slate-700/80 bg-[#141a24] p-1.5 hover:border-emerald-400/60"
+                          >
+                            <div className="truncate text-[11px] font-medium text-slate-100">{a.title}</div>
+                            <div className="mt-0.5 flex items-center justify-between font-mono text-[10px] text-slate-400">
+                              <span>{(a.distance_m / 1000).toFixed(1)}k</span>
+                              <span className="text-amber-300">{a.tss != null ? `${Math.round(a.tss)} TSS` : '--'}</span>
+                            </div>
+                          </Link>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                })}
+
+                {/* Weekly Roll-up Column */}
+                <div className="flex flex-col justify-between rounded-lg border border-slate-800/90 bg-[#111622] p-2.5 text-[11px]">
+                  <div className="space-y-1.5 font-mono tabular-nums">
+                    <div className="flex items-center justify-between">
+                      <span className="font-sans text-slate-400">TSS</span>
+                      <span>
+                        <span className="text-amber-300">{Math.round(rollup?.actual_tss ?? 0)}</span>
+                        <span className="text-slate-500"> / {Math.round(rollup?.planned_tss ?? 0)}</span>
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="font-sans text-slate-400">时长</span>
+                      <span className="text-slate-200">{formatDuration(rollup?.actual_duration_sec)}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="font-sans text-slate-400">距离</span>
+                      <span className="text-slate-200">{rollup?.actual_distance_km ?? 0} km</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="font-sans text-slate-400">Ramp</span>
+                      <span
+                        className={`flex items-center gap-0.5 ${
+                          rollup?.ramp_warning ? 'font-bold text-rose-400' : 'text-cyan-300'
+                        }`}
+                      >
+                        {rollup?.ramp_warning && <AlertTriangle className="h-3 w-3" />}
+                        {(rollup?.ramp_rate ?? 0) >= 0 ? `+${rollup?.ramp_rate ?? 0}` : rollup?.ramp_rate}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Week batch actions */}
+                  <div className="mt-2 flex items-center justify-end gap-1 border-t border-slate-800 pt-1.5">
+                    <button
+                      title="复制本周计划到下一周"
+                      onClick={() =>
+                        setCopyWeekModal({
+                          src: wsIso,
+                          target: toIsoDate(addDays(weekDays[0], 7)),
+                          scale: 1.0,
+                        })
+                      }
+                      className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-cyan-300"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      title="清空本周未完成计划"
+                      onClick={() => {
+                        if (confirm(`清空 ${wsIso} 所在周所有未完成计划课表？`)) {
+                          clearWeekMut.mutate(wsIso)
+                        }
+                      }}
+                      className="rounded p-1 text-slate-400 hover:bg-rose-500/10 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* Right Workout Library Drawer */}
+      {showLibrary && (
+        <aside className="flex w-72 shrink-0 flex-col border-l border-slate-800/80 bg-[#0d1118] p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-xs font-semibold text-white">课表模板库 ({workouts?.length ?? 0})</span>
+            <span className="text-[10px] text-slate-500">拖拽至左侧日期</span>
+          </div>
+          <input
+            type="text"
+            placeholder="搜索经典课表..."
+            value={libSearch}
+            onChange={(e) => setLibSearch(e.target.value)}
+            className="mb-3 rounded-lg border border-slate-800 bg-[#090b10] px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+          />
+          <div className="flex-1 space-y-2 overflow-y-auto pr-1">
+            {workouts?.map((w) => (
+              <div
+                key={w.id}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData(
+                    'application/json',
+                    JSON.stringify({ kind: 'workout_template', template: w })
+                  )
+                }}
+                className="cursor-grab rounded-lg border border-slate-800 bg-[#121722] p-2.5 transition hover:border-cyan-500/50"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="truncate font-medium text-slate-100">{w.title}</span>
+                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] uppercase text-slate-400">
+                    {w.category}
+                  </span>
+                </div>
+                <div className="my-1.5">
+                  <WorkoutChartSvg stepsDoc={w.steps} height={26} />
+                </div>
+                <div className="flex items-center justify-between font-mono text-[10px] text-slate-400">
+                  <span>{formatDuration(w.duration_sec)}</span>
+                  <span className="text-amber-300">~{Math.round(w.estimated_tss)} TSS</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </aside>
+      )}
+
+      {/* Selected Item Drawer Modal */}
+      {selectedItem && (
+        <div className="fixed inset-0 z-40 flex justify-end bg-black/50" onClick={() => setSelectedItem(null)}>
+          <div
+            className="flex h-full w-full max-w-md flex-col border-l border-slate-800 bg-[#0f131b] p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <div className="text-sm font-semibold text-white">{selectedItem.title}</div>
+                <div className="font-mono text-[11px] text-slate-400">{selectedItem.target_date}</div>
+              </div>
+              <button onClick={() => setSelectedItem(null)} className="text-xs text-slate-400 hover:text-white">
+                关闭
+              </button>
+            </div>
+
+            <div className="mt-4 flex-1 space-y-4 overflow-y-auto text-xs">
+              {selectedItem.steps && (
+                <div className="rounded-xl border border-slate-800 bg-[#090b10] p-3">
+                  <WorkoutChartSvg stepsDoc={selectedItem.steps} height={84} />
+                  <div className="mt-2 flex justify-between font-mono text-[11px] text-slate-400">
+                    <span>计划时长: {formatDuration(selectedItem.planned_duration_sec)}</span>
+                    <span>计划 TSS: {Math.round(selectedItem.planned_tss)}</span>
+                  </div>
+                </div>
+              )}
+
+              {selectedItem.linked_activity && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between font-semibold text-emerald-300">
+                    <span>Plan vs. Actual 达标对比</span>
+                    <span className="font-mono">{selectedItem.compliance_pct ?? '--'}%</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                    <div className="text-slate-400">
+                      计划 TSS: {Math.round(selectedItem.planned_tss)}
+                    </div>
+                    <div className="text-white">
+                      实际 TSS: {Math.round(selectedItem.linked_activity.tss ?? 0)}
+                    </div>
+                    <div className="text-slate-400">
+                      计划时长: {formatDuration(selectedItem.planned_duration_sec)}
+                    </div>
+                    <div className="text-white">
+                      实际时长: {formatDuration(selectedItem.linked_activity.moving_time_sec)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 pt-2">
+                    <Link
+                      to={`/data/${selectedItem.linked_activity.id}`}
+                      className="rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+                    >
+                      进入单次实验室 →
+                    </Link>
+                    <button
+                      onClick={() => unpairMut.mutate(selectedItem.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-slate-300 hover:text-white"
+                    >
+                      <Unlink className="h-3.5 w-3.5" /> 解绑
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {selectedItem.item_type === 'workout' && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={() => {
+                      setBuilderEditItem(selectedItem)
+                      setBuilderTargetDate(selectedItem.target_date)
+                      setSelectedItem(null)
+                      setBuilderOpen(true)
+                    }}
+                    className="rounded-lg border border-slate-700 bg-[#141923] px-3 py-1.5 text-slate-200 hover:border-cyan-400"
+                  >
+                    编辑课表 DSL
+                  </button>
+                  <button
+                    onClick={() =>
+                      api.exportWorkout('fit', { calendar_item_id: selectedItem.id }, selectedItem.title)
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#141923] px-3 py-1.5 text-slate-200"
+                  >
+                    <Download className="h-3.5 w-3.5 text-cyan-400" /> .fit
+                  </button>
+                  <button
+                    onClick={() =>
+                      api.exportWorkout('zwo', { calendar_item_id: selectedItem.id }, selectedItem.title)
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#141923] px-3 py-1.5 text-slate-200"
+                  >
+                    <Download className="h-3.5 w-3.5 text-emerald-400" /> .zwo
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="border-t border-slate-800 pt-3">
+              <button
+                onClick={() => deleteItemMut.mutate(selectedItem.id)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> 删除此日历项
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Copy Week Modal */}
+      {copyWeekModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm space-y-4 rounded-xl border border-slate-800 bg-[#0f131b] p-5">
+            <h3 className="text-sm font-semibold text-white">复制整周训练计划</h3>
+            <div className="space-y-3 text-xs">
+              <div className="font-mono text-slate-400">源周起始（周一）: {copyWeekModal.src}</div>
+              <label className="block text-slate-300">
+                目标周起始（周一）
+                <input
+                  type="date"
+                  value={copyWeekModal.target}
+                  onChange={(e) => setCopyWeekModal({ ...copyWeekModal, target: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-[#090b10] px-3 py-1.5 font-mono text-white"
+                />
+              </label>
+              <label className="block text-slate-300">
+                整体强度缩放系数（如 1.05 表示 +5% 渐进负荷）
+                <input
+                  type="number"
+                  step="0.05"
+                  min="0.7"
+                  max="1.3"
+                  value={copyWeekModal.scale}
+                  onChange={(e) => setCopyWeekModal({ ...copyWeekModal, scale: Number(e.target.value) })}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-[#090b10] px-3 py-1.5 font-mono text-white"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setCopyWeekModal(null)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
+              >
+                取消
+              </button>
+              <button
+                onClick={() =>
+                  copyWeekMut.mutate({
+                    source_week_start: copyWeekModal.src,
+                    target_week_start: copyWeekModal.target,
+                    intensity_scale: copyWeekModal.scale,
+                  })
+                }
+                className="rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+              >
+                确认复制
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Race / Note Modal */}
+      {noteModalDate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm space-y-4 rounded-xl border border-slate-800 bg-[#0f131b] p-5">
+            <h3 className="text-sm font-semibold text-white">添加赛事或状态备注 ({noteModalDate})</h3>
+            <div className="space-y-3 text-xs">
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setNoteForm({ ...noteForm, item_type: 'note' })}
+                  className={`flex-1 rounded-lg border py-1.5 ${
+                    noteForm.item_type === 'note'
+                      ? 'border-violet-400 bg-violet-500/15 text-violet-200'
+                      : 'border-slate-700 text-slate-400'
+                  }`}
+                >
+                  状态备注
+                </button>
+                <button
+                  onClick={() => setNoteForm({ ...noteForm, item_type: 'race' })}
+                  className={`flex-1 rounded-lg border py-1.5 ${
+                    noteForm.item_type === 'race'
+                      ? 'border-amber-400 bg-amber-500/15 text-amber-200'
+                      : 'border-slate-700 text-slate-400'
+                  }`}
+                >
+                  目标赛事
+                </button>
+              </div>
+              <input
+                type="text"
+                placeholder={noteForm.item_type === 'race' ? '如：环青海湖业余组' : '如：感冒休养 / 出差停练'}
+                value={noteForm.title}
+                onChange={(e) => setNoteForm({ ...noteForm, title: e.target.value })}
+                className="w-full rounded-lg border border-slate-700 bg-[#090b10] px-3 py-1.5 text-white"
+              />
+              {noteForm.item_type === 'race' && (
+                <select
+                  value={noteForm.race_priority}
+                  onChange={(e) => setNoteForm({ ...noteForm, race_priority: e.target.value })}
+                  className="w-full rounded-lg border border-slate-700 bg-[#090b10] px-3 py-1.5 text-white"
+                >
+                  <option value="A">A 级核心赛事</option>
+                  <option value="B">B 级重要赛事</option>
+                  <option value="C">C 级以赛代练</option>
+                </select>
+              )}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setNoteModalDate(null)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
+              >
+                取消
+              </button>
+              <button
+                onClick={() => createNoteMut.mutate()}
+                className="rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+              >
+                保存
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Workout Builder Modal */}
+      <WorkoutBuilderModal
+        open={builderOpen}
+        targetDate={builderTargetDate}
+        initialTitle={builderEditItem?.title || '新结构化课表'}
+        initialDsl={builderEditItem?.dsl_text || undefined}
+        editingItemId={builderEditItem?.id || null}
+        onClose={() => setBuilderOpen(false)}
+        onSaved={invalidateAll}
+      />
+    </div>
+  )
+}

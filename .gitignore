@@ -1,0 +1,23 @@
+# Python
+backend/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Node / Frontend / Desktop
+frontend/node_modules/
+frontend/dist/
+desktop/node_modules/
+
+# Packaging / Build outputs
+build/
+dist/
+packaging/output/
+
+# Local user data
+labolab_data/
+*.db
+*.sqlite3
+*.parquet
+.env

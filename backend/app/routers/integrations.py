@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+from app.deps import get_db
+from app.engine.integrations import (
+    get_integration_status,
+    load_credentials,
+    run_unified_sync,
+    save_credentials,
+    sync_icu_activities,
+    sync_icu_calendar,
+    test_garmin_connection,
+    test_icu_connection,
+    update_icu_activity_remote,
+)
+
+router = APIRouter(prefix="/api/integrations", tags=["integrations"])
+
+
+class GarminCredsInput(BaseModel):
+    region: str = "cn"  # 'cn' | 'global'
+    personal_api_key: str
+
+
+class IcuCredsInput(BaseModel):
+    athlete_id: str = "0"
+    api_key: str
+
+
+class DateRangeSyncRequest(BaseModel):
+    oldest: str | None = None
+    newest: str | None = None
+
+
+class UnifiedSyncRequest(BaseModel):
+    activity_days: int = 90  # 30, 90, 365, or 9999 for all-time
+    wellness_days: int = 14
+
+
+class IcuActivityEditRequest(BaseModel):
+    name: str | None = None
+    feel: int | None = None
+    rpe: int | None = None
+    description: str | None = None
+
+
+@router.get("/status")
+def api_status():
+    return get_integration_status(get_db())
+
+
+@router.put("/garmin")
+def api_save_garmin(payload: GarminCredsInput):
+    db = get_db()
+    existing = load_credentials(db, "garmin") or {}
+    key = payload.personal_api_key.strip() or existing.get("personal_api_key", "")
+    save_credentials(
+        db,
+        "garmin",
+        {
+            "region": "cn" if payload.region == "cn" else "global",
+            "personal_api_key": key,
+        },
+    )
+    return {"status": "saved", "encrypted": "AES-256-GCM"}
+
+
+@router.put("/icu")
+def api_save_icu(payload: IcuCredsInput):
+    db = get_db()
+    existing = load_credentials(db, "icu") or {}
+    key = payload.api_key.strip() or existing.get("api_key", "")
+    save_credentials(
+        db,
+        "icu",
+        {
+            "athlete_id": payload.athlete_id.strip() or "0",
+            "api_key": key,
+        },
+    )
+    return {"status": "saved", "encrypted": "AES-256-GCM"}
+
+
+@router.post("/garmin/test")
+def api_test_garmin():
+    try:
+        return test_garmin_connection(get_db())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/icu/test")
+def api_test_icu():
+    try:
+        return test_icu_connection(get_db())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Intervals.icu 连接失败: {exc}")
+
+
+@router.post("/sync-all")
+def api_sync_all(payload: UnifiedSyncRequest):
+    return run_unified_sync(
+        get_db(),
+        activity_days=payload.activity_days,
+        wellness_days=payload.wellness_days,
+    )
+
+
+@router.post("/icu/sync-activities")
+def api_sync_icu_activities(payload: DateRangeSyncRequest):
+    try:
+        return sync_icu_activities(get_db(), oldest=payload.oldest, newest=payload.newest)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/icu/sync-calendar")
+def api_sync_icu_calendar(payload: DateRangeSyncRequest):
+    try:
+        return sync_icu_calendar(get_db(), oldest=payload.oldest, newest=payload.newest)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.put("/icu/activity/{activity_id}")
+def api_edit_icu_activity(activity_id: int, payload: IcuActivityEditRequest):
+    try:
+        return update_icu_activity_remote(
+            get_db(),
+            activity_id,
+            name=payload.name,
+            feel=payload.feel,
+            rpe=payload.rpe,
+            description=payload.description,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="活动不存在")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"回写 Intervals.icu 失败: {exc}")
+
+
+@router.get("/wellness")
+def api_get_wellness(days: int = Query(default=14, ge=1, le=90)):
+    db = get_db()
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM daily_wellness ORDER BY date DESC LIMIT ?", (days,)
+        ).fetchall()
+    return [dict(r) for r in reversed(rows)]
