@@ -72,3 +72,70 @@
 .strava-selected-flow {
   animation: stravaRouteFlow 1.6s linear infinite;
 }
+
+/* Win11 Frameless Mica Boot Splash Animation Keyframes */
+.labo-mica-dark {
+  background:
+    radial-gradient(circle at 14% 12%, rgba(56, 66, 82, 0.34) 0%, transparent 48%),
+    radial-gradient(circle at 88% 85%, rgba(36, 40, 50, 0.42) 0%, transparent 52%),
+    linear-gradient(145deg, #111317 0%, #090a0d 100%);
+}
+.labo-letter-char {
+  display: inline-block;
+  opacity: 0;
+  transform: translate(-10px, -16px) scale(0.75, 1.15);
+  transform-origin: center bottom;
+}
+.labo-letter-char.pop {
+  animation: laboLetterGroundBounce 1.16s cubic-bezier(0.28, 0.84, 0.42, 1) forwards;
+}
+@keyframes laboLetterGroundBounce {
+  0%   { opacity: 0; transform: translate(-10px, -16px) scale(0.78, 1.18) rotate(-8deg); }
+  28%  { opacity: 1; transform: translate(-2px, -20px) scale(0.92, 1.12) rotate(3deg); }
+  56%  { opacity: 1; transform: translate(0px, 1px) scale(1.16, 0.82) rotate(0deg); }
+  74%  { opacity: 1; transform: translate(0px, -6px) scale(0.95, 1.07) rotate(-1deg); }
+  88%  { opacity: 1; transform: translate(0px, 0.5px) scale(1.04, 0.96) rotate(0deg); }
+  100% { opacity: 1; transform: translate(0px, 0px) scale(1, 1) rotate(0deg); }
+}
+@keyframes laboLegSprintL {
+  0%, 100% { transform: rotate(36deg); }
+  50%      { transform: rotate(-38deg); }
+}
+@keyframes laboLegSprintR {
+  0%, 100% { transform: rotate(-38deg); }
+  50%      { transform: rotate(36deg); }
+}
+.labo-sprinting .leg-l {
+  transform-origin: 42% 80%;
+  animation: laboLegSprintL 0.34s linear infinite;
+}
+.labo-sprinting .leg-r {
+  transform-origin: 64% 80%;
+  animation: laboLegSprintR 0.34s linear infinite;
+}
+@keyframes laboSpeedStreak {
+  0%   { opacity: 0.9; transform: translateX(0) scaleX(1); }
+  100% { opacity: 0; transform: translateX(-34px) scaleX(0.35); }
+}
+.labo-streak {
+  animation: laboSpeedStreak 0.44s ease-out forwards;
+}
+@keyframes laboDustPop {
+  0%   { opacity: 0.95; transform: translate(0, 0) scale(1); }
+  100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(0.2); }
+}
+.labo-dust-dot {
+  animation: laboDustPop 0.68s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes laboQuickWink {
+  0%, 100% { transform: scaleY(1); }
+  45%      { transform: scaleY(0.08); }
+}
+.labo-wink .labo-eyes {
+  transform-origin: 50% 34%;
+  animation: laboQuickWink 0.42s ease-in-out 1;
+}
+@keyframes laboWordFadeOut {
+  0%   { opacity: 1; transform: translateX(0) scale(1); }
+  100% { opacity: 0; transform: translateX(-18px) scale(0.92); }
+}

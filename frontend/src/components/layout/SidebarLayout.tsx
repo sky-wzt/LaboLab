@@ -1,3 +1,4 @@
+import { useCallback, useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import {
   LayoutDashboard,
@@ -10,6 +11,7 @@ import {
   Wrench,
   Settings,
 } from 'lucide-react'
+import { BootSplashOverlay } from './BootSplashOverlay'
 
 const NAV_GROUPS = [
   {
@@ -38,9 +40,26 @@ const NAV_GROUPS = [
 
 export function SidebarLayout() {
   const isDesktop = Boolean((window as any).labolabDesktop?.isDesktopApp)
+  const [showBootSplash, setShowBootSplash] = useState(() => {
+    try {
+      return sessionStorage.getItem('labolab_boot_played') !== '1'
+    } catch {
+      return true
+    }
+  })
+
+  const handleBootFinish = useCallback(() => {
+    try {
+      sessionStorage.setItem('labolab_boot_played', '1')
+    } catch {
+      // ignore
+    }
+    setShowBootSplash(false)
+  }, [])
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#090b10] text-slate-100">
+      <BootSplashOverlay visible={showBootSplash} onFinish={handleBootFinish} />
       {isDesktop && (
         <div
           className="flex h-[34px] shrink-0 items-center border-b border-slate-800/80 bg-[#0d1118] px-4 text-[11px] font-medium text-slate-400 select-none"
@@ -53,15 +72,20 @@ export function SidebarLayout() {
       <div className="flex flex-1 overflow-hidden">
       <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800/80 bg-[#0d1118]">
         {/* Brand */}
-        <div className="flex items-center gap-2.5 border-b border-slate-800/80 px-4 py-4">
+        <div
+          className="flex items-center gap-2.5 border-b border-slate-800/80 px-4 py-4 cursor-pointer"
+          onDoubleClick={() => setShowBootSplash(true)}
+          title="双击重播开机动画"
+        >
           <img
+            id="labolab-sidebar-logo"
             src="/logo.png"
             alt="Labolab"
-            className="h-8 w-8 rounded-lg ring-1 ring-cyan-400/30"
+            className="h-8 w-8 rounded-lg ring-1 ring-cyan-400/30 transition-opacity duration-200"
           />
           <div>
             <div className="text-sm font-semibold tracking-tight text-white">Labolab</div>
-            <div className="text-[10px] font-mono text-slate-400">v0.2.0 · Local Lab</div>
+            <div className="text-[10px] font-mono text-slate-400">v0.1.2 · Local Lab</div>
           </div>
         </div>
 
