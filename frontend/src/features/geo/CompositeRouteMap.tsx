@@ -301,17 +301,14 @@ export function CompositeRouteMap({
   const heatCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const hasFittedRef = useRef(false)
 
-  // Convert WGS-84 to GCJ-02 for Gaode basemaps (skip if already explicitly stored as GCJ-02)
+  // Convert normalized WGS-84 routes to GCJ-02 for Gaode basemaps (exact road alignment)
   const alignedRoutes = useMemo(() => {
     const useGcj = isGcjStyle(mapStyle)
     if (!useGcj) return routes
-    return routes.map((r) => {
-      if (r.coord_mode === 'wgs84_to_gcj02') return r
-      return {
-        ...r,
-        points: r.points.map(([lat, lng]) => wgs84ToGcj02(lat, lng)),
-      }
-    })
+    return routes.map((r) => ({
+      ...r,
+      points: r.points.map(([lat, lng]) => wgs84ToGcj02(lat, lng)),
+    }))
   }, [routes, mapStyle])
 
   const heatParamsRef = useRef({

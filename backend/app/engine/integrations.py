@@ -25,7 +25,7 @@ import httpx
 
 from app.db.database import Database
 from app.db.vault import LocalVault
-from app.engine.ingest import ingest_file
+from app.engine.ingest import ingest_file, toggle_activity_gcj02
 from app.engine.workout_dsl import estimate_workout_load, parse_dsl
 
 ICU_BASE = "https://intervals.icu/api/v1"
@@ -358,12 +358,20 @@ def sync_icu_activities(
                 icu_id = str(a.get("id") or "")
                 if not icu_id:
                     continue
+                ext_id = str(a.get("external_id") or "").lower()
+                detected_coord_mode = "wgs84_to_gcj02" if ext_id.startswith("sync-igpsport-") else None
+
                 with db.connect() as conn:
                     already = conn.execute(
-                        "SELECT id FROM activities WHERE external_icu_id = ? AND record_status = 'active'",
+                        "SELECT id, coord_mode FROM activities WHERE external_icu_id = ? AND record_status = 'active'",
                         (icu_id,),
                     ).fetchone()
                 if already:
+                    if detected_coord_mode == "wgs84_to_gcj02" and (already["coord_mode"] or "wgs84") == "wgs84":
+                        try:
+                            toggle_activity_gcj02(db, int(already["id"]), coord_mode="wgs84_to_gcj02")
+                        except Exception:
+                            pass
                     duplicates += 1
                     continue
 
@@ -386,7 +394,12 @@ def sync_icu_activities(
                 tmp_path = Path(tmpdir) / safe_name
                 tmp_path.write_bytes(raw_bytes)
                 try:
-                    res = ingest_file(db, tmp_path, original_filename=safe_name)
+                    res = ingest_file(
+                        db,
+                        tmp_path,
+                        original_filename=safe_name,
+                        coord_mode=detected_coord_mode,
+                    )
                     if res["status"] == "ingested":
                         ingested += 1
                         with db.connect() as conn:

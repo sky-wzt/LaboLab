@@ -130,6 +130,7 @@ def ingest_file(
     original_filename: str | None = None,
     force_gcj02: bool | None = None,
     calendar_item_id: int | None = None,
+    coord_mode: str | None = None,
 ) -> dict[str, Any]:
     fname = original_filename or source_path.name
     file_hash = sha256_file(source_path)
@@ -152,17 +153,29 @@ def ingest_file(
     sport_type: str = meta["sport_type"]
     activity_type: str = meta["activity_type"]
 
-    should_correct = (
-        force_gcj02
-        if force_gcj02 is not None
-        else _matches_gcj02_whitelist(device_name, fname, db)
-    )
-    if should_correct and not df["lat"].isna().all():
-        new_lat, new_lng = convert_arrays_gcj02_to_wgs84(
-            df["lat"].to_numpy(dtype=np.float64), df["lng"].to_numpy(dtype=np.float64)
+    if coord_mode in ("wgs84", "gcj02_to_wgs84", "wgs84_to_gcj02"):
+        resolved_mode = coord_mode
+    else:
+        should_correct = (
+            force_gcj02
+            if force_gcj02 is not None
+            else _matches_gcj02_whitelist(device_name, fname, db)
         )
-        df["lat"] = new_lat
-        df["lng"] = new_lng
+        resolved_mode = "gcj02_to_wgs84" if should_correct else "wgs84"
+
+    if not df["lat"].isna().all():
+        if resolved_mode == "gcj02_to_wgs84":
+            new_lat, new_lng = convert_arrays_gcj02_to_wgs84(
+                df["lat"].to_numpy(dtype=np.float64), df["lng"].to_numpy(dtype=np.float64)
+            )
+            df["lat"] = new_lat
+            df["lng"] = new_lng
+        elif resolved_mode == "wgs84_to_gcj02":
+            new_lat, new_lng = convert_arrays_wgs84_to_gcj02(
+                df["lat"].to_numpy(dtype=np.float64), df["lng"].to_numpy(dtype=np.float64)
+            )
+            df["lat"] = new_lat
+            df["lng"] = new_lng
 
     profile = db.get_effective_profile(start_time.date())
     summary = summarize_activity(df, profile, sport_type=sport_type)
@@ -190,7 +203,7 @@ def ingest_file(
             """
             INSERT INTO activities (
                 file_hash, raw_file_path, parquet_file_path, title,
-                sport_type, activity_type, record_status, device_name, coord_corrected,
+                sport_type, activity_type, record_status, device_name, coord_corrected, coord_mode,
                 start_time, elapsed_time_sec, moving_time_sec, distance_m,
                 elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
                 avg_power, normalized_power, max_power, intensity_factor, tss, tss_source,
@@ -200,7 +213,7 @@ def ingest_file(
                 bbox_min_lng, bbox_max_lng, simplified_polyline, mmp_json, zones_json
             ) VALUES (
                 ?, ?, ?, ?,
-                ?, ?, 'active', ?, ?,
+                ?, ?, 'active', ?, ?, ?,
                 ?, ?, ?, ?,
                 ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?,
@@ -218,7 +231,8 @@ def ingest_file(
                 sport_type,
                 activity_type,
                 device_name,
-                1 if should_correct else 0,
+                1 if resolved_mode != "wgs84" else 0,
+                resolved_mode,
                 start_time.strftime("%Y-%m-%d %H:%M:%S"),
                 summary["elapsed_time_sec"],
                 summary["moving_time_sec"],

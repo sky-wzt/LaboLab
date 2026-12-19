@@ -87,9 +87,11 @@ def client(tmp_path: Path, monkeypatch):
 
 
 def test_health_and_seeds(client: TestClient):
+    from app.config import APP_VERSION
+
     r = client.get("/api/health")
     assert r.status_code == 200
-    assert r.json()["version"] == "0.2.0"
+    assert r.json()["version"] == APP_VERSION
 
     # Test AES-256-GCM vault credential storage
     sg = client.put("/api/integrations/garmin", json={"region": "cn", "personal_api_key": "GCDC_test_key"})
