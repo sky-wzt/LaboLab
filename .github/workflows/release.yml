@@ -1,0 +1,75 @@
+name: Release Windows Desktop Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-win:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install frontend dependencies & build SPA
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install backend dependencies & run unit tests
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+          pytest -v
+
+      - name: Build bundled Python server with PyInstaller
+        run: pyinstaller packaging/labolab-server.spec --noconfirm --clean
+
+      - name: Install desktop dependencies & package NSIS installer
+        working-directory: desktop
+        run: |
+          npm ci
+          npx electron-builder --win nsis --x64 --publish never --config.directories.output=release
+
+      - name: Verify release artifacts exist
+        shell: pwsh
+        run: |
+          Get-ChildItem desktop/release -File | Format-Table Name, Length
+          if (!(Test-Path "desktop/release/latest.yml")) { throw "Missing desktop/release/latest.yml" }
+          if (!(Get-ChildItem "desktop/release/Labolab-Setup-*.exe")) { throw "Missing NSIS .exe installer" }
+          if (!(Get-ChildItem "desktop/release/Labolab-Setup-*.exe.blockmap")) { throw "Missing .blockmap file" }
+
+      - name: Publish assets to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: false
+          prerelease: false
+          make_latest: true
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          files: |
+            desktop/release/Labolab-Setup-*.exe
+            desktop/release/Labolab-Setup-*.exe.blockmap
+            desktop/release/latest.yml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
