@@ -214,16 +214,10 @@ export function GeoPage() {
   }, [annualData])
 
   return (
-    <div className="mx-auto max-w-[1520px] space-y-4 p-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-white">地图与年度轨迹报告</h1>
-          <p className="mt-0.5 text-xs text-slate-400">
-            全历史 GPS 轨迹热力 × 无字城市肌理底图、单轨迹聚光灯与三态坐标纠偏、爬坡排行榜及年度艺术海报工坊。
-          </p>
-        </div>
-        <div className="flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
+    <div className="mx-auto max-w-[1600px] space-y-3 px-5 pb-4 pt-3">
+      {/* Minimal 3-mode Switcher Only */}
+      <div className="flex items-center">
+        <div className="inline-flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
           <button
             onClick={() => setTab('heatmap')}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 ${
@@ -254,8 +248,8 @@ export function GeoPage() {
       {tab === 'heatmap' && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* Map Area */}
-          <div className="space-y-3 lg:col-span-9">
-            <div className="relative overflow-hidden rounded-xl border border-slate-800/80 bg-[#0a0907]">
+          <div className="lg:col-span-9">
+            <div className="relative h-[calc(100vh-96px)] min-h-[560px] overflow-hidden rounded-xl border border-slate-800/80 bg-[#0a0907]">
               <CompositeRouteMap
                 routes={compositeRoutes}
                 mapStyle={mapStyle}
@@ -272,7 +266,7 @@ export function GeoPage() {
                 zoomInSignal={zoomInSig}
                 zoomOutSignal={zoomOutSig}
                 hideDefaultZoom
-                height={620}
+                fullHeight
               />
 
               {/* Top-left floating filter, mode & quick style bar */}
@@ -514,7 +508,7 @@ export function GeoPage() {
           </div>
 
           {/* Right Route List Sidebar with Mini SVG Silhouettes */}
-          <div className="flex h-[620px] flex-col rounded-xl border border-slate-800/80 bg-[#0f131b] p-3 lg:col-span-3">
+          <div className="flex h-[calc(100vh-96px)] min-h-[560px] flex-col rounded-xl border border-slate-800/80 bg-[#0f131b] p-3 lg:col-span-3">
             <div className="mb-2 flex items-center justify-between text-xs font-semibold text-white">
               <span>户外轨迹 ({filteredListRoutes.length})</span>
               <div className="flex gap-1 text-[10px] font-normal">
