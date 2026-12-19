@@ -250,9 +250,9 @@ async function createWindow() {
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: '#0d1118',
-      symbolColor: '#cbd5e1',
-      height: 34,
+      color: '#090b10',
+      symbolColor: '#94a3b8',
+      height: 32,
     },
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

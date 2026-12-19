@@ -218,7 +218,7 @@ export function GeoPage() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-white">Geo 地理轨迹与年度报告</h1>
+          <h1 className="text-xl font-semibold text-white">地图与年度轨迹报告</h1>
           <p className="mt-0.5 text-xs text-slate-400">
             全历史 GPS 轨迹热力 × 无字城市肌理底图、单轨迹聚光灯与三态坐标纠偏、爬坡排行榜及年度艺术海报工坊。
           </p>

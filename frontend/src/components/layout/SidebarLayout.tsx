@@ -21,7 +21,7 @@ const NAV_GROUPS = [
       { to: '/calendar', label: 'Calendar', cn: '日历', icon: CalendarDays, ready: true },
       { to: '/data', label: 'Data', cn: '数据', icon: Database, ready: true },
       { to: '/fitness', label: 'Fitness', cn: '体能', icon: Activity, ready: true },
-      { to: '/geo', label: 'Geo', cn: '地理', icon: Map, ready: true },
+      { to: '/geo', label: 'Map', cn: '地图', icon: Map, ready: true },
     ],
   },
   {
@@ -58,30 +58,29 @@ export function SidebarLayout() {
   }, [])
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#090b10] text-slate-100">
+    <div className="relative flex h-screen w-screen overflow-hidden bg-[#090b10] text-slate-100">
       <BootSplashOverlay visible={showBootSplash} onFinish={handleBootFinish} />
+      {/* Invisible top drag strip for frameless Win11 desktop window (no visible header bar) */}
       {isDesktop && (
         <div
-          className="flex h-[34px] shrink-0 items-center border-b border-slate-800/80 bg-[#0d1118] px-4 text-[11px] font-medium text-slate-400 select-none"
+          className="pointer-events-auto fixed left-0 right-36 top-0 z-30 h-5 select-none"
           style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
-        >
-          <span className="font-mono text-cyan-400 mr-2">●</span>
-          <span>Labolab — Your Cycling Data Laboratory</span>
-        </div>
+        />
       )}
-      <div className="flex flex-1 overflow-hidden">
       <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800/80 bg-[#0d1118]">
-        {/* Brand */}
+        {/* Brand (full-height sidebar flush to top) */}
         <div
-          className="flex items-center gap-2.5 border-b border-slate-800/80 px-4 py-4 cursor-pointer"
-          onDoubleClick={() => setShowBootSplash(true)}
-          title="双击重播开机动画"
+          className="flex items-center gap-2.5 border-b border-slate-800/60 px-4 pt-5 pb-4"
+          style={isDesktop ? ({ WebkitAppRegion: 'drag' } as React.CSSProperties) : undefined}
         >
           <img
             id="labolab-sidebar-logo"
             src="/logo.png"
             alt="Labolab"
-            className="h-8 w-8 rounded-lg ring-1 ring-cyan-400/30 transition-opacity duration-200"
+            onDoubleClick={() => setShowBootSplash(true)}
+            title="双击重播开机动画"
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+            className="h-8 w-8 cursor-pointer rounded-lg ring-1 ring-cyan-400/30 transition-opacity duration-200"
           />
           <div>
             <div className="text-sm font-semibold tracking-tight text-white">Labolab</div>
@@ -138,10 +137,9 @@ export function SidebarLayout() {
         </div>
       </aside>
 
-      <main className="flex-1 overflow-y-auto bg-[#090b10]">
+      <main className={`flex-1 overflow-y-auto bg-[#090b10] ${isDesktop ? 'pt-3' : ''}`}>
         <Outlet />
       </main>
-      </div>
     </div>
   )
 }
