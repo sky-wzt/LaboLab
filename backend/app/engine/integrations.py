@@ -595,15 +595,18 @@ def run_unified_sync(
     if garmin_creds and garmin_creds.get("personal_api_key"):
         try:
             g_client = GarminPersonalClient(db, garmin_creds)
-            synced_g = 0
+            # Fetch all days FIRST before opening SQLite write transaction (avoids self-lock when caching JWT)
+            fetched_rows = []
+            for offset in range(min(wellness_days, 14)):
+                d_str = (today - timedelta(days=offset)).isoformat()
+                w = g_client.fetch_daily_wellness(d_str)
+                if any(w.get(k) is not None for k in ("sleep_score", "hrv_ms", "body_battery_high", "resting_hr")):
+                    fetched_rows.append(w)
+
             with db.connect() as conn:
-                for offset in range(min(wellness_days, 14)):
-                    d_str = (today - timedelta(days=offset)).isoformat()
-                    w = g_client.fetch_daily_wellness(d_str)
-                    if any(w.get(k) is not None for k in ("sleep_score", "hrv_ms", "body_battery_high", "resting_hr")):
-                        _upsert_wellness_row(conn, w, source="garmin")
-                        synced_g += 1
-            report["wellness_days_synced"] = max(report["wellness_days_synced"], synced_g)
+                for w in fetched_rows:
+                    _upsert_wellness_row(conn, w, source="garmin")
+            report["wellness_days_synced"] = max(report["wellness_days_synced"], len(fetched_rows))
             _update_sync_state(db, "garmin", "healthy", None)
         except Exception as exc:
             report["errors"].append(f"Garmin: {exc}")

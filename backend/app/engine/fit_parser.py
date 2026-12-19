@@ -15,6 +15,15 @@ from app.engine.geo_coords import haversine_m
 SEMICIRCLES_TO_DEG = 180.0 / (2**31)
 
 
+def _safe_float(val: Any) -> float:
+    if val is None:
+        return np.nan
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return np.nan
+
+
 def _normalize_sport(raw_sport: str | None, has_gps: bool) -> tuple[str, str]:
     s = (raw_sport or "").lower()
     if "run" in s:
@@ -108,8 +117,8 @@ def parse_fit_file(file_path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
 
                 lat_raw = frame.get_value("position_lat", fallback=None)
                 lng_raw = frame.get_value("position_long", fallback=None)
-                lat = float(lat_raw) * SEMICIRCLES_TO_DEG if lat_raw is not None else np.nan
-                lng = float(lng_raw) * SEMICIRCLES_TO_DEG if lng_raw is not None else np.nan
+                lat = _safe_float(lat_raw) * SEMICIRCLES_TO_DEG if lat_raw is not None else np.nan
+                lng = _safe_float(lng_raw) * SEMICIRCLES_TO_DEG if lng_raw is not None else np.nan
 
                 alt = frame.get_value("enhanced_altitude", fallback=None)
                 if alt is None:
@@ -128,14 +137,14 @@ def parse_fit_file(file_path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
                         "timestamp": ts_sec,
                         "lat": lat,
                         "lng": lng,
-                        "altitude": float(alt) if alt is not None else np.nan,
-                        "distance": float(frame.get_value("distance", fallback=np.nan)),
-                        "speed": float(spd) if spd is not None else np.nan,
-                        "power": float(frame.get_value("power", fallback=np.nan)),
-                        "heart_rate": float(frame.get_value("heart_rate", fallback=np.nan)),
-                        "cadence": float(frame.get_value("cadence", fallback=np.nan)),
+                        "altitude": _safe_float(alt),
+                        "distance": _safe_float(frame.get_value("distance", fallback=None)),
+                        "speed": _safe_float(spd),
+                        "power": _safe_float(frame.get_value("power", fallback=None)),
+                        "heart_rate": _safe_float(frame.get_value("heart_rate", fallback=None)),
+                        "cadence": _safe_float(frame.get_value("cadence", fallback=None)),
                         "lr_balance": lr_val,
-                        "temperature": float(frame.get_value("temperature", fallback=np.nan)),
+                        "temperature": _safe_float(frame.get_value("temperature", fallback=None)),
                     }
                 )
 
