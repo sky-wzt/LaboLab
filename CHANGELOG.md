@@ -2,6 +2,17 @@
 
 All notable changes to **Labolab** are documented in this file.
 
+## [0.1.2] - 2026-12-19
+
+### Added
+- **iGPSPORT（迹驰）原生 `.fit` 直连同步**：支持中国大陆/国际区、账号密码直连与网页 Bearer Token 双模式（本地 AES-256-GCM 加密保存），直接下载原生 WGS-84 `.fit` 并通过 `external_igp_id` + SHA-256 自动去重，接入三平台一键同步。
+- **全历史无遗漏同步引擎**：解除 Intervals.icu `max_count = 200` 截断（放宽至 2000 条），支持无 `.fit` 文件的汇总降级入库；健康恢复数据（HRV / 睡眠 / 静息心率 / VO2Max）扩展至 365 天，Garmin 身体电量与睡眠分期支持限流安全的渐进增量补全（每次最多 15 个缺失日，避免 429）。
+
+### Fixed
+- 修复高德城市肌理地图对 `wgs84_to_gcj02` 模式轨迹跳过坐标转换导致的轨迹偏移问题，并在同步 Intervals.icu 时自动识别 `sync-igpsport-*` 轨迹完成纠偏。
+
+---
+
 ## [0.1.1] - 2026-12-19
 
 ### Added
