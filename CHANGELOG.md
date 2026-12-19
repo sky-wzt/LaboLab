@@ -2,6 +2,13 @@
 
 All notable changes to **Labolab** are documented in this file.
 
+## [0.1.3] - 2026-12-19
+
+### Added
+- **Win11 无边框 Mica 开机进入动画**：完整实装拉宝蓄力冲刺拉出 `LaboLab` 字母、落地弹跳归位、急刹扬尘、轻眨眼收腿变纯品牌 Logo、冲脸放大并沿弧线一镜到底归位至真实侧边栏左上角的启动动画（支持点击跳过、双击左上角 Logo 重播，冷启动与后端唤醒全程深碳黑 Mica 无缝衔接）。
+
+---
+
 ## [0.1.2] - 2026-12-19
 
 ### Added
