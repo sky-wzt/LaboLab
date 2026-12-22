@@ -1,9 +1,13 @@
-const { app, BrowserWindow, shell, dialog, ipcMain } = require('electron')
+const { app, BrowserWindow, Tray, Menu, nativeImage, shell, dialog, ipcMain } = require('electron')
 const { spawn } = require('child_process')
 const http = require('http')
 const net = require('net')
 const path = require('path')
 const fs = require('fs')
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.labolab.cycling')
+}
 
 let autoUpdater = null
 try {
@@ -13,19 +17,102 @@ try {
 }
 
 let mainWindow = null
+let tray = null
+let isQuitting = false
 let backendProc = null
 let backendPort = 8765
 let pendingBluetoothCallback = null
+
+function resolveAppIconPath() {
+  const candidates = app.isPackaged
+    ? [
+        path.join(process.resourcesPath, 'labolab.ico'),
+        path.join(__dirname, 'labolab.ico'),
+      ]
+    : [
+        path.resolve(__dirname, '..', 'packaging', 'labolab.ico'),
+        path.resolve(__dirname, '..', 'frontend', 'public', 'logo.png'),
+      ]
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p
+  }
+  return undefined
+}
+
+function showAndFocusWindow(routePath) {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  if (!mainWindow.isVisible()) mainWindow.show()
+  mainWindow.focus()
+  if (routePath && backendPort) {
+    const targetUrl = `http://127.0.0.1:${backendPort}${routePath}`
+    const currentUrl = mainWindow.webContents.getURL() || ''
+    if (currentUrl.startsWith(`http://127.0.0.1:${backendPort}`)) {
+      mainWindow.webContents.executeJavaScript(
+        `window.history.pushState({}, '', ${JSON.stringify(routePath)}); window.dispatchEvent(new PopStateEvent('popstate'));`
+      ).catch(() => mainWindow.loadURL(targetUrl))
+    }
+  }
+}
+
+function setupTray() {
+  if (tray) return
+  const iconPath = resolveAppIconPath()
+  if (!iconPath) return
+  const trayImg = nativeImage.createFromPath(iconPath)
+  tray = new Tray(trayImg)
+  tray.setToolTip('LABOLAB · 骑行数据实验室')
+
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: '显示 LABOLAB',
+      click: () => showAndFocusWindow(),
+    },
+    { type: 'separator' },
+    {
+      label: '总览 (Overview)',
+      click: () => showAndFocusWindow('/'),
+    },
+    {
+      label: '日历 (Calendar)',
+      click: () => showAndFocusWindow('/calendar'),
+    },
+    {
+      label: '骑行台 (Trainer)',
+      click: () => showAndFocusWindow('/trainer'),
+    },
+    {
+      label: '地图 (Map)',
+      click: () => showAndFocusWindow('/geo'),
+    },
+    { type: 'separator' },
+    {
+      label: '退出 LABOLAB',
+      click: () => {
+        isQuitting = true
+        app.quit()
+      },
+    },
+  ])
+
+  tray.setContextMenu(contextMenu)
+  tray.on('click', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    if (mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) {
+      mainWindow.hide()
+    } else {
+      showAndFocusWindow()
+    }
+  })
+  tray.on('double-click', () => showAndFocusWindow())
+}
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.focus()
-    }
+    showAndFocusWindow()
   })
 }
 
@@ -146,6 +233,7 @@ ipcMain.handle('updater:download', async () => {
 
 ipcMain.handle('updater:install', () => {
   if (!autoUpdater || !app.isPackaged) return
+  isQuitting = true
   stopBackend()
   autoUpdater.quitAndInstall(false, true)
 })
@@ -266,6 +354,9 @@ function stopBackend() {
 
 async function createWindow() {
   setupAutoUpdater()
+  setupTray()
+
+  const iconPath = resolveAppIconPath()
 
   mainWindow = new BrowserWindow({
     width: 1400,
@@ -273,6 +364,7 @@ async function createWindow() {
     minWidth: 1080,
     minHeight: 700,
     title: 'LABOLAB',
+    icon: iconPath,
     backgroundColor: '#f7f7fa',
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
@@ -286,6 +378,13 @@ async function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  })
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && tray) {
+      event.preventDefault()
+      mainWindow.hide()
+    }
   })
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -326,10 +425,17 @@ async function createWindow() {
 app.whenReady().then(createWindow)
 
 app.on('window-all-closed', () => {
-  stopBackend()
-  app.quit()
+  if (isQuitting || !tray) {
+    stopBackend()
+    app.quit()
+  }
 })
 
 app.on('before-quit', () => {
+  isQuitting = true
+  if (tray) {
+    tray.destroy()
+    tray = null
+  }
   stopBackend()
 })

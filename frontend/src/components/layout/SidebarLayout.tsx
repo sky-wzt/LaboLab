@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { NavLink, Outlet } from 'react-router-dom'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
   LayoutDashboard,
   CalendarDays,
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { BootSplashOverlay, LabolabWordmark } from './BootSplashOverlay'
+import { useTrainerSession } from '@/features/trainer/TrainerContext'
 
 const SYNC_RANGE_KEY = 'labolab_sync_range_days'
 const SIDEBAR_COLLAPSED_KEY = 'labolab_sidebar_collapsed_v1'
@@ -42,6 +43,9 @@ const BOTTOM_NAV_ITEMS = [{ to: '/settings', label: 'Settings', cn: '设置', ic
 
 export function SidebarLayout() {
   const isDesktop = Boolean((window as any).labolabDesktop?.isDesktopApp)
+  const location = useLocation()
+  const isFullBleedPage = location.pathname === '/geo'
+  const trainer = useTrainerSession()
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
@@ -132,7 +136,7 @@ export function SidebarLayout() {
       {/* Invisible top drag strip for frameless Win11 desktop window (no visible header bar) */}
       {isDesktop && (
         <div
-          className="pointer-events-auto fixed left-0 right-36 top-0 z-30 h-5 select-none"
+          className="pointer-events-auto fixed left-0 right-36 top-0 z-30 h-7 select-none"
           style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
         />
       )}
@@ -151,7 +155,7 @@ export function SidebarLayout() {
           <div className="flex min-w-0 items-center gap-2.5">
             <img
               id="labolab-sidebar-logo"
-              src="/logo.png?v=2"
+              src="/logo.png?v=3"
               alt="LABOLAB"
               onDoubleClick={() => setShowBootSplash(true)}
               title="双击重播开机动画"
@@ -194,7 +198,12 @@ export function SidebarLayout() {
                   }
                 >
                   {collapsed ? (
-                    <Icon className="h-[19px] w-[19px]" />
+                    <span className="relative flex items-center justify-center">
+                      <Icon className="h-[19px] w-[19px]" />
+                      {item.to === '/trainer' && trainer.anySensorActive && (
+                        <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white" />
+                      )}
+                    </span>
                   ) : (
                     <>
                       <span className="flex min-w-0 items-center gap-2.5">
@@ -204,11 +213,16 @@ export function SidebarLayout() {
                           {item.label}
                         </span>
                       </span>
-                      {!item.ready && (
+                      {item.to === '/trainer' && trainer.anySensorActive ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-600">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          {trainer.shownPower != null ? `${trainer.shownPower}W` : trainer.liveHr != null ? `${trainer.liveHr}` : '已连'}
+                        </span>
+                      ) : !item.ready ? (
                         <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-mono text-slate-500">
                           v0.2
                         </span>
-                      )}
+                      ) : null}
                     </>
                   )}
                 </NavLink>
@@ -335,7 +349,11 @@ export function SidebarLayout() {
         </div>
       </aside>
 
-      <main className={`min-w-0 flex-1 overflow-y-auto bg-[#090b10] ${isDesktop ? 'pt-3' : ''}`}>
+      <main
+        className={`min-w-0 flex-1 overflow-y-auto bg-[#090b10] ${
+          isDesktop && !isFullBleedPage ? 'pt-6' : ''
+        }`}
+      >
         <Outlet />
       </main>
     </div>

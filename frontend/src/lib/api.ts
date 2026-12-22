@@ -626,6 +626,34 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ oldest, newest }),
     }),
+
+  pullIcuWorkouts: () =>
+    request<{
+      status: string
+      total_remote: number
+      imported: number
+      updated: number
+      skipped: number
+    }>('/api/integrations/icu/pull-workouts', { method: 'POST' }),
+
+  pushWorkoutToIcu: (body: {
+    title: string
+    dsl_text: string
+    target: 'calendar' | 'library'
+    target_date?: string
+    workout_type?: string
+  }) =>
+    request<{
+      status: string
+      target: string
+      target_date?: string
+      icu_id: any
+      title: string
+    }>('/api/integrations/icu/push-workout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
   saveIgpsportCreds: (body: {
     region: 'cn' | 'en'
     auth_mode: 'password' | 'token'

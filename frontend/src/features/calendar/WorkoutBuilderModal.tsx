@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
-import { Download, Plus, X, AlertCircle, BookmarkPlus } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Download, Plus, X, AlertCircle, BookmarkPlus, CloudUpload, Upload } from 'lucide-react'
 import { api, type WorkoutBlockPreview } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
 import { WorkoutChartSvg } from '@/components/WorkoutChartSvg'
+import { convertZwoToIcuDsl } from '@/features/workouts/WorkoutsPage'
 
 interface Props {
   open: boolean
@@ -48,7 +49,9 @@ export function WorkoutBuilderModal({
     steps_json: any
   } | null>(null)
   const [saving, setSaving] = useState(false)
+  const [pushingIcu, setPushingIcu] = useState(false)
   const [exportTol, setExportTol] = useState(3)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (open) {
@@ -111,6 +114,41 @@ export function WorkoutBuilderModal({
     }
   }
 
+  const handlePushIcu = async () => {
+    setPushingIcu(true)
+    try {
+      const target = dateStr ? 'calendar' : 'library'
+      const res = await api.pushWorkoutToIcu({
+        title: title.trim() || 'LABOLAB Workout',
+        dsl_text: dsl,
+        target,
+        target_date: dateStr || undefined,
+        workout_type: 'Ride',
+      })
+      alert(
+        res.target === 'calendar'
+          ? `已同步课程「${res.title}」到 Intervals.icu 日历（${res.target_date}）`
+          : `已同步课程「${res.title}」到 Intervals.icu 个人课表库`
+      )
+    } catch (e: any) {
+      alert(`同步到 ICU 失败：${e?.message || String(e)}`)
+    } finally {
+      setPushingIcu(false)
+    }
+  }
+
+  const handleImportFile = async (file: File) => {
+    const text = await file.text()
+    if (file.name.toLowerCase().endsWith('.zwo') || text.includes('<workout_file')) {
+      const converted = convertZwoToIcuDsl(text)
+      setTitle(converted.title)
+      setDsl(converted.dsl)
+    } else {
+      setTitle(file.name.replace(/\.(txt|icu|mrc|erg)$/i, ''))
+      setDsl(text.trim())
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
       <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-800 bg-[#0f131b] shadow-2xl">
@@ -122,9 +160,29 @@ export function WorkoutBuilderModal({
               严格语法：`ramp 50-70%` 斜坡、`65-75%` 稳态区间、`115%`/`280W` 单值、`Z1~Z7`、`freeride`、`@95rpm`、`"提示语"`、`4x` 重复组
             </p>
           </div>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white">
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#141923] px-2.5 py-1.5 text-xs text-slate-200 hover:border-cyan-400"
+            >
+              <Upload className="h-3.5 w-3.5" /> 导入 .zwo/.txt
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".zwo,.txt,.icu"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                if (f) handleImportFile(f)
+                e.target.value = ''
+              }}
+            />
+            <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
@@ -256,6 +314,14 @@ export function WorkoutBuilderModal({
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={pushingIcu || !dsl.trim()}
+              onClick={handlePushIcu}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-400 hover:bg-sky-500/20 disabled:opacity-40"
+            >
+              <CloudUpload className="h-3.5 w-3.5" /> {pushingIcu ? '推送中...' : '同步到 ICU'}
+            </button>
             <button
               type="button"
               disabled={saving}

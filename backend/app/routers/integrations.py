@@ -7,6 +7,8 @@ from app.deps import get_db
 from app.engine.integrations import (
     get_integration_status,
     load_credentials,
+    pull_icu_workouts_to_library,
+    push_workout_to_icu,
     run_unified_sync,
     save_credentials,
     sync_icu_activities,
@@ -63,6 +65,14 @@ class IcuActivityEditRequest(BaseModel):
     feel: int | None = None
     rpe: int | None = None
     description: str | None = None
+
+
+class IcuWorkoutPushRequest(BaseModel):
+    title: str
+    dsl_text: str
+    target: str = "calendar"  # calendar | library
+    target_date: str | None = None
+    workout_type: str = "Ride"
 
 
 @router.get("/status")
@@ -141,6 +151,29 @@ def api_sync_icu_calendar(payload: DateRangeSyncRequest):
         return sync_icu_calendar(get_db(), oldest=payload.oldest, newest=payload.newest)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/icu/pull-workouts")
+def api_pull_icu_workouts():
+    try:
+        return pull_icu_workouts_to_library(get_db())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"拉取 ICU 课表失败: {exc}")
+
+
+@router.post("/icu/push-workout")
+def api_push_icu_workout(payload: IcuWorkoutPushRequest):
+    try:
+        return push_workout_to_icu(
+            get_db(),
+            title=payload.title,
+            dsl_text=payload.dsl_text,
+            target=payload.target,
+            target_date=payload.target_date,
+            workout_type=payload.workout_type,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"推送课表到 ICU 失败: {exc}")
 
 
 @router.put("/igpsport")

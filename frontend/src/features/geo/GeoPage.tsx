@@ -247,6 +247,7 @@ export function GeoPage() {
   const initGeoMem = useMemo(() => loadGeoMemory(), [])
   const [tab, setTab] = useState<'heatmap' | 'climbs' | 'annual'>(initGeoMem.tab)
   const [yearFilter, setYearFilter] = useState(initGeoMem.yearFilter)
+  const [yearFilterExplicit, setYearFilterExplicit] = useState(Boolean(initGeoMem.yearFilterExplicit))
   const [selectedRouteId, setSelectedRouteId] = useState<number | null>(initGeoMem.selectedRouteId)
   const [hoveredRouteId, setHoveredRouteId] = useState<number | null>(null)
   const [routeSearch, setRouteSearch] = useState('')
@@ -303,6 +304,7 @@ export function GeoPage() {
     saveGeoMemory({
       tab,
       yearFilter,
+      yearFilterExplicit,
       routeSort,
       climbSort,
       reportYear,
@@ -310,7 +312,7 @@ export function GeoPage() {
       drawerOpen,
       selectedRouteId,
     })
-  }, [tab, yearFilter, routeSort, climbSort, reportYear, controlsOpen, drawerOpen, selectedRouteId])
+  }, [tab, yearFilter, yearFilterExplicit, routeSort, climbSort, reportYear, controlsOpen, drawerOpen, selectedRouteId])
 
   const handleViewportChange = (view: MapViewport) => {
     saveGeoMemory({ viewport: view })
@@ -320,6 +322,18 @@ export function GeoPage() {
     queryKey: ['geo-routes', yearFilter],
     queryFn: () => api.getGeoRoutes(yearFilter),
   })
+
+  // If default current year has no routes yet, gracefully fall back to the latest year that has routes
+  useEffect(() => {
+    if (yearFilterExplicit) return
+    if (!geoData || !Array.isArray(geoData.years) || geoData.years.length === 0) return
+    if ((geoData.routes?.length ?? 0) === 0 && !geoData.years.includes(yearFilter)) {
+      const latestYear = [...geoData.years].sort((a: string, b: string) => b.localeCompare(a))[0]
+      if (latestYear && latestYear !== yearFilter) {
+        setYearFilter(latestYear)
+      }
+    }
+  }, [geoData, yearFilter, yearFilterExplicit])
 
   const { data: climbsData } = useQuery({
     queryKey: ['geo-climbs', climbSort],
@@ -397,9 +411,10 @@ export function GeoPage() {
   }, [annualData])
 
   if (tab === 'heatmap') {
+    const isDesktop = Boolean((window as any).labolabDesktop?.isDesktopApp)
     const activeTheme = CITY_MAP_THEMES.find((t) => t.id === mapStyle) || CITY_MAP_THEMES[0]
     const activeHeat = HEAT_SCHEMES.find((s) => s.id === heatScheme) || HEAT_SCHEMES[0]
-    const topOffset = mapFullscreen ? 'top-10' : 'top-3'
+    const topOffset = mapFullscreen || isDesktop ? 'top-10' : 'top-3'
     const drawerEase = 'duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
     const mapControlShift = drawerOpen ? 'translate-x-[304px]' : 'translate-x-0'
 
@@ -411,6 +426,10 @@ export function GeoPage() {
             : 'relative h-full w-full overflow-hidden bg-[#0a0907]'
         }
       >
+        {/* Subtle frosted pill behind Win11 native - □ × buttons so they stay readable over dark maps */}
+        {isDesktop && (
+          <div className="pointer-events-none fixed right-0 top-0 z-[430] h-8 w-[140px] rounded-bl-xl bg-white/85 shadow-sm backdrop-blur-md" />
+        )}
         {/* Full-bleed Map Canvas */}
         <CompositeRouteMap
           routes={compositeRoutes}
@@ -545,10 +564,21 @@ export function GeoPage() {
                   value: 'all',
                   label: yearFilter === 'all' ? `全部年份 (${compositeRoutes.length} 条)` : '全部年份',
                 },
-                ...(geoData?.years || []).map((y: string) => ({ value: y, label: `${y} 年` })),
+                ...Array.from(
+                  new Set([
+                    ...(yearFilter !== 'all' ? [yearFilter] : []),
+                    ...(geoData?.years || []),
+                  ])
+                )
+                  .sort((a: string, b: string) => b.localeCompare(a))
+                  .map((y: string) => ({
+                    value: y,
+                    label: yearFilter === y ? `${y} 年 (${compositeRoutes.length} 条)` : `${y} 年`,
+                  })),
               ]}
               onChange={(next) => {
                 setYearFilter(next)
+                setYearFilterExplicit(true)
                 setSelectedRouteId(null)
               }}
             />
@@ -610,7 +640,6 @@ export function GeoPage() {
                             type="button"
                             onClick={() => {
                               setMapStyle(t.id)
-                              if (t.recommendedHeat) setHeatScheme(t.recommendedHeat)
                               setOpenStylePicker(null)
                             }}
                             className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${
@@ -923,7 +952,7 @@ export function GeoPage() {
         {/* Left Vertical Map Controls (Zoom Pill + Recenter + Fullscreen) */}
         <div
           className={`absolute left-4 z-[420] flex flex-col items-center gap-2 transition-transform ${drawerEase} ${
-            mapFullscreen ? 'top-[88px]' : 'top-[60px]'
+            mapFullscreen || isDesktop ? 'top-[88px]' : 'top-[60px]'
           } ${mapControlShift}`}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >

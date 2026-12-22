@@ -93,6 +93,7 @@ export interface MapViewport {
 export interface GeoPageMemory {
   tab: 'heatmap' | 'climbs' | 'annual'
   yearFilter: string
+  yearFilterExplicit?: boolean
   routeSort: 'date' | 'distance' | 'elevation'
   climbSort: string
   reportYear: number
@@ -105,9 +106,11 @@ export interface GeoPageMemory {
 const GEO_MEMORY_KEY = 'labolab_geo_memory_v1'
 
 export function loadGeoMemory(): GeoPageMemory {
+  const currentYear = String(new Date().getFullYear())
   const defaults: GeoPageMemory = {
     tab: 'heatmap',
-    yearFilter: 'all',
+    yearFilter: currentYear,
+    yearFilterExplicit: false,
     routeSort: 'date',
     climbSort: 'vam',
     reportYear: new Date().getFullYear(),
@@ -142,9 +145,14 @@ export function loadGeoMemory(): GeoPageMemory {
         zoom: p.viewport.zoom,
       }
     }
+    const yearFilterExplicit = p.yearFilterExplicit === true
     return {
       tab: p.tab === 'heatmap' || p.tab === 'climbs' || p.tab === 'annual' ? p.tab : defaults.tab,
-      yearFilter: typeof p.yearFilter === 'string' && p.yearFilter.length > 0 ? p.yearFilter : defaults.yearFilter,
+      yearFilter:
+        yearFilterExplicit && typeof p.yearFilter === 'string' && p.yearFilter.length > 0
+          ? p.yearFilter
+          : defaults.yearFilter,
+      yearFilterExplicit,
       routeSort:
         p.routeSort === 'date' || p.routeSort === 'distance' || p.routeSort === 'elevation'
           ? p.routeSort

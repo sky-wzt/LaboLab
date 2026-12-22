@@ -247,7 +247,7 @@ export const SCHEME_PRIMARY_HEX_LIGHT: Record<HeatmapSchemeId, string> = {
 }
 
 function getRouteBounds(
-  routes: Array<{ points: Array<[number, number]> }>,
+  routes: Array<{ date?: string; points: Array<[number, number]> }>,
   fitAll = false
 ): L.LatLngBoundsExpression | null {
   const valid = routes.filter((r) => r.points.length >= 2)
@@ -255,16 +255,14 @@ function getRouteBounds(
 
   let target = valid
   if (!fitAll) {
-    const mids = valid.map((r) => r.points[Math.floor(r.points.length / 2)])
-    const sortedLat = mids.map((m) => m[0]).sort((a, b) => a - b)
-    const sortedLng = mids.map((m) => m[1]).sort((a, b) => a - b)
-    const medLat = sortedLat[Math.floor(sortedLat.length / 2)]
-    const medLng = sortedLng[Math.floor(sortedLng.length / 2)]
-    const cluster = valid.filter((r) => {
+    // Anchor on the user's most recent ride ("last place ridden") rather than historical median
+    const latest = [...valid].sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0]
+    const anchor = latest.points[Math.floor(latest.points.length / 2)]
+    const nearby = valid.filter((r) => {
       const mid = r.points[Math.floor(r.points.length / 2)]
-      return Math.abs(mid[0] - medLat) < 1.2 && Math.abs(mid[1] - medLng) < 1.2
+      return Math.abs(mid[0] - anchor[0]) < 0.8 && Math.abs(mid[1] - anchor[1]) < 0.8
     })
-    target = cluster.length > 0 ? cluster : valid
+    target = nearby.length > 0 ? nearby : [latest]
   }
 
   let minLat = Infinity
@@ -532,7 +530,15 @@ export function CompositeRouteMap({
     map.on('moveend zoomend', persistViewport)
 
     return () => {
-      if (saveTimer !== null) window.clearTimeout(saveTimer)
+      if (saveTimer !== null) {
+        window.clearTimeout(saveTimer)
+        const c = map.getCenter()
+        onViewportChangeRef.current?.({
+          lat: Number(c.lat.toFixed(6)),
+          lng: Number(c.lng.toFixed(6)),
+          zoom: map.getZoom(),
+        })
+      }
       map.off('moveend zoomend resize viewreset', redraw)
       map.off('moveend zoomend', persistViewport)
       heatCanvas.remove()

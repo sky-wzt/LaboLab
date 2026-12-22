@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   ChevronLeft,
   ChevronRight,
@@ -14,16 +14,22 @@ import {
   Download,
   AlertTriangle,
   RefreshCw,
+  Play,
+  CloudUpload,
+  Upload,
 } from 'lucide-react'
 import { api, type ActivitySummary, type CalendarItem, type WeeklyRollup, type WorkoutTemplate } from '@/lib/api'
 import { addDays, formatDuration, getMonday, toIsoDate } from '@/lib/format'
 import { WorkoutChartSvg } from '@/components/WorkoutChartSvg'
 import { WorkoutBuilderModal } from './WorkoutBuilderModal'
+import { convertZwoToIcuDsl } from '@/features/workouts/WorkoutsPage'
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
 export function CalendarPage() {
+  const navigate = useNavigate()
   const qc = useQueryClient()
+  const libFileInputRef = useRef<HTMLInputElement>(null)
   const [viewMode, setViewMode] = useState<'month' | 'week'>('month')
   const [cursorDate, setCursorDate] = useState(() => new Date())
   const [sportScope, setSportScope] = useState<'cycling' | 'all'>('cycling')
@@ -134,13 +140,81 @@ export function CalendarPage() {
   })
 
   const syncIcuCalMut = useMutation({
-    mutationFn: () => api.syncIcuCalendar(),
-    onSuccess: (r) => {
+    mutationFn: async () => {
+      const [calRes, libRes] = await Promise.all([
+        api.syncIcuCalendar(),
+        api.pullIcuWorkouts().catch(() => null),
+      ])
+      return { calRes, libRes }
+    },
+    onSuccess: ({ calRes, libRes }) => {
       invalidateAll()
-      alert(`Intervals.icu 日历同步完成：新增 ${r.imported} 项，跳过 ${r.skipped} 项`)
+      const libPart = libRes
+        ? `；课表库新增 ${libRes.imported} 节、更新 ${libRes.updated} 节`
+        : ''
+      alert(`Intervals.icu 同步完成：日历新增 ${calRes.imported} 项（跳过 ${calRes.skipped} 项）${libPart}`)
     },
     onError: (e: any) => alert(`同步失败：${e.message}`),
   })
+
+  const pushItemIcuMut = useMutation({
+    mutationFn: (item: CalendarItem) =>
+      api.pushWorkoutToIcu({
+        title: item.title,
+        dsl_text: item.dsl_text || '',
+        target: 'calendar',
+        target_date: item.target_date,
+        workout_type: 'Ride',
+      }),
+    onSuccess: (r) => {
+      alert(`已将「${r.title}」同步到 Intervals.icu 日历（${r.target_date}）`)
+    },
+    onError: (e: any) => alert(`同步到 ICU 失败：${e.message}`),
+  })
+
+  const handleImportLibFile = async (file: File) => {
+    try {
+      const text = await file.text()
+      const isZwo = file.name.toLowerCase().endsWith('.zwo') || text.includes('<workout_file')
+      const parsed = isZwo
+        ? convertZwoToIcuDsl(text)
+        : { title: file.name.replace(/\.(txt|icu|mrc|erg)$/i, ''), dsl: text.trim() }
+      await api.createWorkout({
+        title: parsed.title,
+        category: 'custom',
+        dsl_text: parsed.dsl,
+      })
+      invalidateAll()
+      alert(`已导入课程「${parsed.title}」至课表模板库`)
+    } catch (e: any) {
+      alert(`导入失败：${e?.message || String(e)}`)
+    }
+  }
+
+  const launchCalendarItemOnTrainer = async (item: CalendarItem) => {
+    const matched = workouts?.find(
+      (w) => w.title === item.title && (!item.dsl_text || w.dsl_text.trim() === item.dsl_text.trim())
+    )
+    if (matched) {
+      navigate(`/trainer?workoutId=${matched.id}`)
+      return
+    }
+    if (!item.dsl_text) {
+      navigate('/trainer')
+      return
+    }
+    try {
+      const saved = await api.createWorkout({
+        title: item.title,
+        category: 'custom',
+        dsl_text: item.dsl_text,
+      })
+      qc.invalidateQueries({ queryKey: ['workouts'] })
+      navigate(`/trainer?workoutId=${saved.id}`)
+    } catch (e: any) {
+      alert(`启动骑行台失败：${e?.message || String(e)}`)
+    }
+  }
 
   const createNoteMut = useMutation({
     mutationFn: () =>
@@ -568,9 +642,29 @@ export function CalendarPage() {
         {/* Collapsible Workout Library Section */}
         {showLibrary && (
           <div className="mt-4 flex min-h-0 flex-1 flex-col border-t border-slate-800/80 pt-3">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-semibold text-white">课表模板库 ({workouts?.length ?? 0})</span>
-              <span className="text-[10px] text-slate-500">拖拽至左侧</span>
+            <div className="mb-2 flex items-center justify-between gap-1">
+              <span className="text-xs font-semibold text-white">课表库 ({workouts?.length ?? 0})</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => libFileInputRef.current?.click()}
+                  title="导入 .zwo 或 ICU 文本课表"
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 px-1.5 py-0.5 text-[10px] text-slate-300 transition hover:border-cyan-400 hover:text-cyan-300"
+                >
+                  <Upload className="h-2.5 w-2.5" /> 导入
+                </button>
+                <input
+                  ref={libFileInputRef}
+                  type="file"
+                  accept=".zwo,.txt,.icu"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    if (f) handleImportLibFile(f)
+                    e.target.value = ''
+                  }}
+                />
+              </div>
             </div>
             <input
               type="text"
@@ -602,8 +696,18 @@ export function CalendarPage() {
                     <WorkoutChartSvg stepsDoc={w.steps} height={26} />
                   </div>
                   <div className="flex items-center justify-between font-mono text-[10px] text-slate-400">
-                    <span>{formatDuration(w.duration_sec)}</span>
-                    <span className="text-amber-300">~{Math.round(w.estimated_tss)} TSS</span>
+                    <span>
+                      {formatDuration(w.duration_sec)} ·{' '}
+                      <span className="text-amber-300">~{Math.round(w.estimated_tss)} TSS</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/trainer?workoutId=${w.id}`)}
+                      title="去骑行台按此课程跟练"
+                      className="inline-flex items-center gap-0.5 rounded bg-cyan-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-cyan-300 transition hover:bg-cyan-500 hover:text-slate-950"
+                    >
+                      <Play className="h-2.5 w-2.5 fill-current" /> 跟练
+                    </button>
                   </div>
                 </div>
               ))}
@@ -679,6 +783,19 @@ export function CalendarPage() {
 
               {selectedItem.item_type === 'workout' && (
                 <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={() => launchCalendarItemOnTrainer(selectedItem)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#FC4C02] px-3 py-1.5 font-semibold text-white hover:bg-[#E34402]"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" /> 去骑行台跟练
+                  </button>
+                  <button
+                    disabled={pushItemIcuMut.isPending || !selectedItem.dsl_text}
+                    onClick={() => pushItemIcuMut.mutate(selectedItem)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-sky-400 hover:bg-sky-500/20 disabled:opacity-40"
+                  >
+                    <CloudUpload className="h-3.5 w-3.5" /> {pushItemIcuMut.isPending ? '同步中...' : '同步到 ICU'}
+                  </button>
                   <button
                     onClick={() => {
                       setBuilderEditItem(selectedItem)

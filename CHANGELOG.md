@@ -2,6 +2,22 @@
 
 All notable changes to **LABOLAB** are documented in this file.
 
+## [0.1.9] - 2026-12-22
+
+### Added
+- **Zwift 风格一体化蓝牙配对中心与全局常连会话**：新增 `SensorPairingModal` 4 槽位统一配对面板与根级 `TrainerSessionProvider`，切换任意页面均保持蓝牙连接、ERG 控台与 1Hz 录制不中断，侧边栏骑行台入口实时显示当前功率/连接状态。
+- **Intervals.icu 双向课表同步融入骑行台与日历**：新增 `POST /api/integrations/icu/pull-workouts` 与 `POST /api/integrations/icu/push-workout`；骑行台内嵌「驾驶舱 / 课程与 ICU」双视图切换，支持从 ICU 拉取课表、导入 `.zwo`/`.txt`（自动转 ICU 语法）、实时编写与功率剖面预览、推送回 ICU 日历或课表库并一键 ERG 跟练；日历页同步接入 ICU 课表库拉取、导入、推送与一键去骑行台跟练。
+- **Windows 任务栏主图标与系统托盘常驻小图标**：设置 `app.setAppUserModelId('com.labolab.cycling')`，显式绑定多尺寸 `labolab.ico` 与右下角 `Tray` 托盘图标（支持单击显隐、右键快捷导航、点击关闭最小化到托盘保持骑行台蓝牙连接）。
+
+### Changed
+- **地图默认年份、稳定选项记忆与最近骑行定位**：默认按当前年份展示（手动切换年份后永久记住）；移除切换地图类型时强制改写轨迹颜色的联动逻辑，四项地图选项各自独立记忆；首次与居中定位改为锚定用户最近一次骑行区域，切页前立即刷盘保存地图视角。
+- **纯黑透明底应用图标**：更新 `frontend/public/logo.png`（512×512 PNG + Favicon）与 `packaging/labolab.ico`（16–256px 多分辨率透明通道 ICO）。
+
+### Fixed
+- **Win11 无边框桌面端页眉显示问题**：修复地图页顶部 12px 白条与右上角 `- □ ×` 按钮在深色底图上的可读性及顶部控件遮挡问题。
+
+---
+
 ## [0.1.8] - 2026-12-22
 
 ### Added

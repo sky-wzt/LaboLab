@@ -644,6 +644,185 @@ def sync_icu_calendar(
     return {"total_remote": len(events), "imported": imported, "skipped": skipped}
 
 
+def pull_icu_workouts_to_library(db: Database, days_back: int = 14, days_ahead: int = 45) -> dict[str, Any]:
+    """Pull structured workouts from both Intervals.icu Workout Library and Calendar Events into local workouts_library."""
+    creds = load_credentials(db, "icu") or {}
+    auth = _icu_auth(creds)
+    aid = _icu_aid(creds)
+    today = date.today()
+    oldest_s = (today - timedelta(days=days_back)).isoformat()
+    newest_s = (today + timedelta(days=days_ahead)).isoformat()
+
+    remote_items: list[dict[str, Any]] = []
+    with httpx.Client(timeout=25.0) as client:
+        # 1. Athlete workout library
+        try:
+            r_lib = client.get(f"{ICU_BASE}/athlete/{aid}/workouts", auth=auth)
+            if r_lib.status_code == 200 and isinstance(r_lib.json(), list):
+                for w in r_lib.json():
+                    remote_items.append(
+                        {
+                            "title": str(w.get("name") or "").strip(),
+                            "dsl_text": str(w.get("description") or "").strip(),
+                            "category": "icu",
+                        }
+                    )
+        except Exception:
+            pass
+
+        # 2. Scheduled calendar workouts
+        r_ev = client.get(
+            f"{ICU_BASE}/athlete/{aid}/events",
+            params={"oldest": oldest_s, "newest": newest_s, "category": "WORKOUT"},
+            auth=auth,
+        )
+        r_ev.raise_for_status()
+        events = r_ev.json() if isinstance(r_ev.json(), list) else []
+        for ev in events:
+            if str(ev.get("category") or "").upper() != "WORKOUT":
+                continue
+            remote_items.append(
+                {
+                    "title": str(ev.get("name") or "").strip(),
+                    "dsl_text": str(ev.get("description") or "").strip(),
+                    "category": "icu",
+                }
+            )
+
+    profile = db.get_effective_profile()
+    ftp_w = float(profile.get("ftp_w") or 250.0)
+    imported = 0
+    updated = 0
+    skipped = 0
+
+    seen_titles: set[str] = set()
+    with db.connect() as conn:
+        for item in remote_items:
+            title = item["title"]
+            dsl = item["dsl_text"]
+            if not title or not dsl or title in seen_titles:
+                skipped += 1
+                continue
+            seen_titles.add(title)
+            steps_doc, _ = parse_dsl(dsl)
+            if not steps_doc.get("steps"):
+                skipped += 1
+                continue
+            est = estimate_workout_load(steps_doc, ftp_w)
+            existing = conn.execute(
+                "SELECT id FROM workouts_library WHERE title = ? AND is_builtin = 0",
+                (title,),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE workouts_library
+                    SET dsl_text = ?, steps_json = ?, duration_sec = ?,
+                        estimated_np = ?, estimated_if = ?, estimated_tss = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        dsl,
+                        json.dumps(steps_doc, ensure_ascii=False),
+                        est["duration_sec"],
+                        est["estimated_np"],
+                        est["estimated_if"],
+                        est["estimated_tss"],
+                        existing["id"],
+                    ),
+                )
+                updated += 1
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO workouts_library (
+                        title, category, is_builtin, dsl_text, steps_json,
+                        duration_sec, estimated_np, estimated_if, estimated_tss
+                    ) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        title,
+                        item["category"],
+                        dsl,
+                        json.dumps(steps_doc, ensure_ascii=False),
+                        est["duration_sec"],
+                        est["estimated_np"],
+                        est["estimated_if"],
+                        est["estimated_tss"],
+                    ),
+                )
+                imported += 1
+
+    return {
+        "status": "ok",
+        "total_remote": len(remote_items),
+        "imported": imported,
+        "updated": updated,
+        "skipped": skipped,
+    }
+
+
+def push_workout_to_icu(
+    db: Database,
+    title: str,
+    dsl_text: str,
+    target: str = "calendar",  # calendar | library
+    target_date: str | None = None,
+    workout_type: str = "Ride",
+) -> dict[str, Any]:
+    """Push a local ICU-DSL workout to Intervals.icu Calendar (events) or Workout Library (workouts)."""
+    creds = load_credentials(db, "icu") or {}
+    auth = _icu_auth(creds)
+    aid = _icu_aid(creds)
+    clean_title = title.strip() or "LABOLAB Workout"
+    clean_dsl = dsl_text.strip()
+    if not clean_dsl:
+        raise ValueError("课表 DSL 内容不能为空")
+
+    with httpx.Client(timeout=20.0) as client:
+        if target == "library":
+            r = client.post(
+                f"{ICU_BASE}/athlete/{aid}/workouts",
+                auth=auth,
+                json={
+                    "name": clean_title,
+                    "type": workout_type,
+                    "description": clean_dsl,
+                },
+            )
+            r.raise_for_status()
+            data = r.json()
+            return {
+                "status": "pushed",
+                "target": "library",
+                "icu_id": data.get("id"),
+                "title": clean_title,
+            }
+
+        # Default: push to ICU Calendar on target_date (defaults to today)
+        d_str = (target_date or date.today().isoformat())[:10]
+        r = client.post(
+            f"{ICU_BASE}/athlete/{aid}/events",
+            auth=auth,
+            json={
+                "category": "WORKOUT",
+                "type": workout_type,
+                "start_date_local": f"{d_str}T08:00:00",
+                "name": clean_title,
+                "description": clean_dsl,
+            },
+        )
+        r.raise_for_status()
+        data = r.json()
+        return {
+            "status": "pushed",
+            "target": "calendar",
+            "target_date": d_str,
+            "icu_id": data.get("id"),
+            "title": clean_title,
+        }
+
+
 def update_icu_activity_remote(
     db: Database,
     activity_id: int,

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useMemo, useState } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Bluetooth,
   BluetoothConnected,
@@ -16,53 +16,20 @@ import {
   Sliders,
   Mountain,
   Activity,
-  Battery,
   Radio,
   CheckCircle2,
   AlertCircle,
   FlaskConical,
   X,
+  BookOpen,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatClock } from '@/lib/format'
 import { EChartBox } from '@/components/EChartBox'
-import {
-  BLE_UUID,
-  FtmsController,
-  isWebBluetoothSupported,
-  parseCscMeasurement,
-  parseCyclingPowerMeasurement,
-  parseHeartRateMeasurement,
-  parseIndoorBikeData,
-  readOptionalBattery,
-  requestBleDevice,
-  type BleDeviceLike,
-  type CrankRevState,
-} from './bleProtocols'
-
-type ControlMode = 'erg' | 'resistance' | 'slope'
-
-interface SensorSlot {
-  connected: boolean
-  connecting: boolean
-  name: string | null
-  battery: number | null
-  device: BleDeviceLike | null
-}
-
-interface RecordedSample {
-  elapsed_sec: number
-  power: number | null
-  heart_rate: number | null
-  cadence: number | null
-  speed_mps: number | null
-  distance_m: number
-}
-
-interface ElectronBleItem {
-  deviceId: string
-  deviceName: string
-}
+import { WorkoutChartSvg } from '@/components/WorkoutChartSvg'
+import { SensorPairingModal } from './SensorPairingModal'
+import { useTrainerSession } from './TrainerContext'
+import { WorkoutsStudio } from '@/features/workouts/WorkoutsPage'
 
 const POWER_ZONES = [
   { id: 'Z1', name: '积极恢复', maxPct: 55, color: '#94A3B8' },
@@ -93,471 +60,125 @@ function getHrZone(hr: number | null, lthr: number) {
 
 export function TrainerPage() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const qc = useQueryClient()
-  const bleSupported = isWebBluetoothSupported()
-
-  // Athlete profile (FTP & LTHR)
-  const { data: profiles } = useQuery({
-    queryKey: ['profiles'],
-    queryFn: () => api.listProfiles(),
-  })
-  const { data: workouts } = useQuery({
-    queryKey: ['workouts'],
-    queryFn: () => api.listWorkouts(),
-  })
-
-  const latestProfile = profiles && profiles.length > 0 ? profiles[0] : null
-  const ftp = Number(latestProfile?.ftp || 250)
-  const lthr = Number(latestProfile?.lthr || 170)
-
-  // Sensor slots
-  const [hrSensor, setHrSensor] = useState<SensorSlot>({
-    connected: false,
-    connecting: false,
-    name: null,
-    battery: null,
-    device: null,
-  })
-  const [trainerSensor, setTrainerSensor] = useState<SensorSlot>({
-    connected: false,
-    connecting: false,
-    name: null,
-    battery: null,
-    device: null,
-  })
-  const [powerSensor, setPowerSensor] = useState<SensorSlot>({
-    connected: false,
-    connecting: false,
-    name: null,
-    battery: null,
-    device: null,
-  })
-
-  const ftmsCtrlRef = useRef<FtmsController | null>(null)
-  const cpsCrankRef = useRef<CrankRevState>({ lastRevs: null, lastEventTime: null, lastChangeAt: 0 })
-
-  // Live telemetry refs + display state
-  const [livePower, setLivePower] = useState<number | null>(null)
-  const [livePower3s, setLivePower3s] = useState<number | null>(null)
-  const [liveHr, setLiveHr] = useState<number | null>(null)
-  const [liveCadence, setLiveCadence] = useState<number | null>(null)
-  const [liveSpeedKph, setLiveSpeedKph] = useState<number>(0)
-  const [use3sPower, setUse3sPower] = useState(true)
-  const [powerMatch, setPowerMatch] = useState(false)
-
-  const powerWindowRef = useRef<number[]>([])
-  const latestRef = useRef({
-    trainerPower: null as number | null,
-    extPower: null as number | null,
-    hr: null as number | null,
-    cadence: null as number | null,
-    speedKph: 0,
-  })
-
-  // FTMS Control state
-  const [controlMode, setControlMode] = useState<ControlMode>('erg')
-  const [targetWatts, setTargetWatts] = useState<number>(() => Math.round(ftp * 0.72))
-  const [resistancePct, setResistancePct] = useState<number>(25)
-  const [slopePct, setSlopePct] = useState<number>(1.0)
-  const [intensityBias, setIntensityBias] = useState<number>(100)
-
-  // Structured workout selection (optional)
-  const [selectedWorkoutId, setSelectedWorkoutId] = useState<string>('free')
-  const selectedWorkout = useMemo(
-    () => (workouts || []).find((w) => String(w.id) === selectedWorkoutId) || null,
-    [workouts, selectedWorkoutId]
+  const [pairingOpen, setPairingOpen] = useState(false)
+  const [activeTab, setActiveTab] = useState<'cockpit' | 'workouts'>(() =>
+    searchParams.get('tab') === 'workouts' ? 'workouts' : 'cockpit'
   )
 
-  // Demo Simulator toggle
-  const [demoMode, setDemoMode] = useState(false)
-
-  // Session recording state
-  const [sessionState, setSessionState] = useState<'idle' | 'running' | 'paused'>('idle')
-  const [elapsedSec, setElapsedSec] = useState(0)
-  const [distanceM, setDistanceM] = useState(0)
-  const [workKj, setWorkKj] = useState(0)
-  const [lapCount, setLapCount] = useState(1)
-  const [samples, setSamples] = useState<RecordedSample[]>([])
-  const sessionStartRef = useRef<string | null>(null)
-  const distanceRef = useRef(0)
-
-  // Feedback / Errors
-  const [notice, setNotice] = useState<{ text: string; type: 'ok' | 'err' } | null>(null)
-
-  // Electron BLE device picker state
-  const [electronDevices, setElectronDevices] = useState<ElectronBleItem[] | null>(null)
-
-  useEffect(() => {
-    const btApi = (window as any).labolabDesktop?.bluetooth
-    if (!btApi?.onDevices) return
-    return btApi.onDevices((list: ElectronBleItem[]) => {
-      setElectronDevices(list)
-    })
-  }, [])
-
-  const showNotice = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
-    setNotice({ text, type })
-    setTimeout(() => setNotice((prev) => (prev?.text === text ? null : prev)), 5000)
-  }, [])
-
-  // Push FTMS control commands when trainer is connected
-  const sendFtmsCommand = useCallback(
-    async (mode: ControlMode, watts: number, res: number, slope: number) => {
-      const ctrl = ftmsCtrlRef.current
-      if (!ctrl) return
-      if (mode === 'erg') {
-        const adjusted = Math.round((watts * intensityBias) / 100)
-        await ctrl.setTargetPower(adjusted)
-      } else if (mode === 'resistance') {
-        await ctrl.setResistancePercent(res)
-      } else {
-        await ctrl.setSlopeGrade(slope)
-      }
-    },
-    [intensityBias]
-  )
-
-  useEffect(() => {
-    if (!trainerSensor.connected) return
-    sendFtmsCommand(controlMode, targetWatts, resistancePct, slopePct)
-  }, [trainerSensor.connected, controlMode, targetWatts, resistancePct, slopePct, intensityBias, sendFtmsCommand])
-
-  // Connect Heart Rate Strap (HRS 0x180D)
-  const connectHr = async () => {
-    setHrSensor((prev) => ({ ...prev, connecting: true }))
-    try {
-      const device = await requestBleDevice({
-        filters: [{ services: [BLE_UUID.HRS] }],
-        optionalServices: [BLE_UUID.BATTERY],
-      })
-      const server = await device.gatt!.connect()
-      const service = await server.getPrimaryService(BLE_UUID.HRS)
-      const ch = await service.getCharacteristic(BLE_UUID.HR_MEASUREMENT)
-      await ch.startNotifications()
-      ch.addEventListener('characteristicvaluechanged', (ev: any) => {
-        const dv: DataView | undefined = ev.target?.value
-        if (!dv) return
-        const parsed = parseHeartRateMeasurement(dv)
-        if (parsed.hr > 0 && parsed.hr < 240) {
-          latestRef.current.hr = parsed.hr
-          setLiveHr(parsed.hr)
-        }
-      })
-      const battery = await readOptionalBattery(server)
-      device.addEventListener('gattserverdisconnected', () => {
-        latestRef.current.hr = null
-        setLiveHr(null)
-        setHrSensor({ connected: false, connecting: false, name: null, battery: null, device: null })
-        showNotice(`心率带「${device.name || 'HRS'}」已断开连接`, 'err')
-      })
-      setHrSensor({
-        connected: true,
-        connecting: false,
-        name: device.name || '蓝牙心率带',
-        battery,
-        device,
-      })
-      showNotice(`已连接心率带：${device.name || '蓝牙心率带'}`, 'ok')
-    } catch (err: any) {
-      setHrSensor((prev) => ({ ...prev, connecting: false }))
-      if (err?.name !== 'NotFoundError') {
-        showNotice(`心率带连接失败：${err?.message || String(err)}`, 'err')
-      }
-    } finally {
-      setElectronDevices(null)
-    }
-  }
-
-  // Connect Smart Trainer (FTMS 0x1826)
-  const connectTrainer = async () => {
-    setTrainerSensor((prev) => ({ ...prev, connecting: true }))
-    try {
-      const device = await requestBleDevice({
-        filters: [{ services: [BLE_UUID.FTMS] }],
-        optionalServices: [BLE_UUID.CPS, BLE_UUID.BATTERY],
-      })
-      const server = await device.gatt!.connect()
-      const service = await server.getPrimaryService(BLE_UUID.FTMS)
-
-      // Subscribe Indoor Bike Data (0x2AD2)
-      const bikeData = await service.getCharacteristic(BLE_UUID.INDOOR_BIKE_DATA)
-      await bikeData.startNotifications()
-      bikeData.addEventListener('characteristicvaluechanged', (ev: any) => {
-        const dv: DataView | undefined = ev.target?.value
-        if (!dv) return
-        const parsed = parseIndoorBikeData(dv)
-        if (parsed.powerWatts !== null) {
-          latestRef.current.trainerPower = parsed.powerWatts
-          if (!powerSensor.connected) {
-            setLivePower(parsed.powerWatts)
-          }
-        }
-        if (parsed.cadenceRpm !== null) {
-          latestRef.current.cadence = parsed.cadenceRpm
-          setLiveCadence(parsed.cadenceRpm)
-        }
-        if (parsed.speedKph !== null) {
-          latestRef.current.speedKph = parsed.speedKph
-          setLiveSpeedKph(parsed.speedKph)
-        }
-        if (parsed.hrBpm !== null && parsed.hrBpm > 0 && !hrSensor.connected) {
-          latestRef.current.hr = parsed.hrBpm
-          setLiveHr(parsed.hrBpm)
-        }
-      })
-
-      // Setup FTMS Control Point (0x2AD9)
-      try {
-        const cp = await service.getCharacteristic(BLE_UUID.FTMS_CONTROL_POINT)
-        try {
-          await cp.startNotifications()
-        } catch {
-          // Some trainers don't require indications before write
-        }
-        const ctrl = new FtmsController(cp)
-        await ctrl.initControl()
-        ftmsCtrlRef.current = ctrl
-      } catch {
-        ftmsCtrlRef.current = null
-      }
-
-      const battery = await readOptionalBattery(server)
-      device.addEventListener('gattserverdisconnected', () => {
-        ftmsCtrlRef.current = null
-        latestRef.current.trainerPower = null
-        setTrainerSensor({ connected: false, connecting: false, name: null, battery: null, device: null })
-        showNotice(`智能骑行台「${device.name || 'FTMS'}」已断开连接`, 'err')
-      })
-
-      setTrainerSensor({
-        connected: true,
-        connecting: false,
-        name: device.name || 'FTMS 智能骑行台',
-        battery,
-        device,
-      })
-      showNotice(`已连接智能骑行台：${device.name || 'FTMS 智能骑行台'}`, 'ok')
-    } catch (err: any) {
-      setTrainerSensor((prev) => ({ ...prev, connecting: false }))
-      if (err?.name !== 'NotFoundError') {
-        showNotice(`骑行台连接失败：${err?.message || String(err)}`, 'err')
-      }
-    } finally {
-      setElectronDevices(null)
-    }
-  }
-
-  // Connect Power Meter / Cadence Sensor (CPS 0x1818 or CSC 0x1816)
-  const connectPowerMeter = async () => {
-    setPowerSensor((prev) => ({ ...prev, connecting: true }))
-    try {
-      const device = await requestBleDevice({
-        filters: [{ services: [BLE_UUID.CPS] }, { services: [BLE_UUID.CSC] }],
-        optionalServices: [BLE_UUID.CPS, BLE_UUID.CSC, BLE_UUID.BATTERY],
-      })
-      const server = await device.gatt!.connect()
-      let subscribed = false
-      try {
-        const svc = await server.getPrimaryService(BLE_UUID.CPS)
-        const ch = await svc.getCharacteristic(BLE_UUID.CPS_MEASUREMENT)
-        await ch.startNotifications()
-        ch.addEventListener('characteristicvaluechanged', (ev: any) => {
-          const dv: DataView | undefined = ev.target?.value
-          if (!dv) return
-          const parsed = parseCyclingPowerMeasurement(dv, cpsCrankRef.current)
-          latestRef.current.extPower = parsed.powerWatts
-          setLivePower(parsed.powerWatts)
-          if (parsed.cadenceRpm !== null) {
-            latestRef.current.cadence = parsed.cadenceRpm
-            setLiveCadence(parsed.cadenceRpm)
-          }
-        })
-        subscribed = true
-      } catch {
-        // Fallback to CSC cadence sensor
-        const svc = await server.getPrimaryService(BLE_UUID.CSC)
-        const ch = await svc.getCharacteristic(BLE_UUID.CSC_MEASUREMENT)
-        await ch.startNotifications()
-        ch.addEventListener('characteristicvaluechanged', (ev: any) => {
-          const dv: DataView | undefined = ev.target?.value
-          if (!dv) return
-          const parsed = parseCscMeasurement(dv, cpsCrankRef.current)
-          if (parsed.cadenceRpm !== null) {
-            latestRef.current.cadence = parsed.cadenceRpm
-            setLiveCadence(parsed.cadenceRpm)
-          }
-        })
-        subscribed = true
-      }
-      if (!subscribed) throw new Error('未发现 CPS/CSC 服务')
-
-      const battery = await readOptionalBattery(server)
-      device.addEventListener('gattserverdisconnected', () => {
-        latestRef.current.extPower = null
-        setPowerSensor({ connected: false, connecting: false, name: null, battery: null, device: null })
-        showNotice(`功率计/踏频器「${device.name || 'Sensor'}」已断开`, 'err')
-      })
-
-      setPowerSensor({
-        connected: true,
-        connecting: false,
-        name: device.name || '蓝牙功率计/踏频器',
-        battery,
-        device,
-      })
-      showNotice(`已连接传感器：${device.name || '蓝牙功率计/踏频器'}`, 'ok')
-    } catch (err: any) {
-      setPowerSensor((prev) => ({ ...prev, connecting: false }))
-      if (err?.name !== 'NotFoundError') {
-        showNotice(`功率计/踏频器连接失败：${err?.message || String(err)}`, 'err')
-      }
-    } finally {
-      setElectronDevices(null)
-    }
-  }
-
-  const disconnectSlot = (slot: 'hr' | 'trainer' | 'power') => {
-    if (slot === 'hr') {
-      hrSensor.device?.gatt?.disconnect()
-      latestRef.current.hr = null
-      setLiveHr(null)
-      setHrSensor({ connected: false, connecting: false, name: null, battery: null, device: null })
-    } else if (slot === 'trainer') {
-      ftmsCtrlRef.current?.stop()
-      ftmsCtrlRef.current = null
-      trainerSensor.device?.gatt?.disconnect()
-      latestRef.current.trainerPower = null
-      setTrainerSensor({ connected: false, connecting: false, name: null, battery: null, device: null })
-    } else {
-      powerSensor.device?.gatt?.disconnect()
-      latestRef.current.extPower = null
-      setPowerSensor({ connected: false, connecting: false, name: null, battery: null, device: null })
-    }
-  }
-
-  // Cleanup BLE on unmount
-  useEffect(() => {
-    return () => {
-      hrSensor.device?.gatt?.disconnect()
-      trainerSensor.device?.gatt?.disconnect()
-      powerSensor.device?.gatt?.disconnect()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  // 1Hz Main Telemetry & Recording Loop (handles Demo Simulator, 3s Power, PowerMatch, Workout ERG, and Recording)
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      // Demo simulator generates realistic HR + Power + Cadence + Speed
-      if (demoMode) {
-        const effTarget =
-          controlMode === 'erg'
-            ? Math.round((targetWatts * intensityBias) / 100)
-            : controlMode === 'resistance'
-            ? Math.round(90 + resistancePct * 2.6)
-            : Math.round(150 + slopePct * 18)
-        const simP = Math.max(40, Math.round(effTarget + (Math.random() - 0.5) * 14))
-        const simCad = Math.max(60, Math.min(110, Math.round(86 + (Math.random() - 0.5) * 6)))
-        const simHr = Math.max(
-          95,
-          Math.min(192, Math.round(112 + (simP / Math.max(ftp, 150)) * 58 + (Math.random() - 0.5) * 3))
-        )
-        const simSpd = Number((Math.pow(simP / 2.2, 0.42) * 4.5).toFixed(1))
-        latestRef.current.trainerPower = simP
-        latestRef.current.hr = simHr
-        latestRef.current.cadence = simCad
-        latestRef.current.speedKph = simSpd
-        setLivePower(simP)
-        setLiveHr(simHr)
-        setLiveCadence(simCad)
-        setLiveSpeedKph(simSpd)
-      }
-
-      const activeP = latestRef.current.extPower ?? latestRef.current.trainerPower
-      if (activeP !== null) {
-        powerWindowRef.current = [...powerWindowRef.current.slice(-2), activeP]
-        const avg3 = Math.round(
-          powerWindowRef.current.reduce((acc, v) => acc + v, 0) / powerWindowRef.current.length
-        )
-        setLivePower3s(avg3)
-      }
-
-      // Gentle PowerMatch feedback loop (every tick when both ext power meter & FTMS trainer connected)
-      if (
-        powerMatch &&
-        trainerSensor.connected &&
-        powerSensor.connected &&
-        controlMode === 'erg' &&
-        latestRef.current.extPower !== null &&
-        latestRef.current.trainerPower !== null
-      ) {
-        const diff = latestRef.current.trainerPower - latestRef.current.extPower
-        if (Math.abs(diff) >= 4 && Math.abs(diff) <= 45) {
-          const baseTarget = Math.round((targetWatts * intensityBias) / 100)
-          ftmsCtrlRef.current?.setTargetPower(Math.max(40, baseTarget + Math.round(diff * 0.5)))
-        }
-      }
-
-      if (sessionState === 'running') {
-        setElapsedSec((prev) => {
-          const next = prev + 1
-          const spdMps = latestRef.current.speedKph > 0 ? latestRef.current.speedKph / 3.6 : activeP ? Math.pow(activeP / 2.4, 0.42) * 1.2 : 0
-          distanceRef.current += spdMps
-          setDistanceM(distanceRef.current)
-          if (activeP && activeP > 0) {
-            setWorkKj((k) => k + activeP / 1000)
-          }
-          setSamples((arr) => [
-            ...arr,
-            {
-              elapsed_sec: next,
-              power: activeP,
-              heart_rate: latestRef.current.hr,
-              cadence: latestRef.current.cadence,
-              speed_mps: spdMps > 0 ? Number(spdMps.toFixed(2)) : null,
-              distance_m: Number(distanceRef.current.toFixed(1)),
-            },
-          ])
-          return next
-        })
-      }
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [
-    demoMode,
-    controlMode,
-    targetWatts,
-    resistancePct,
-    slopePct,
-    intensityBias,
+  const {
+    bleSupported,
     ftp,
-    sessionState,
+    lthr,
+    workouts,
+    hrSensor,
+    trainerSensor,
+    powerSensor,
+    anySensorActive,
+    shownPower,
+    liveHr,
+    liveCadence,
+    liveSpeedKph,
+    use3sPower,
+    setUse3sPower,
     powerMatch,
-    trainerSensor.connected,
-    powerSensor.connected,
-  ])
+    setPowerMatch,
+    controlMode,
+    setControlMode,
+    targetWatts,
+    setTargetWatts,
+    resistancePct,
+    setResistancePct,
+    slopePct,
+    setSlopePct,
+    intensityBias,
+    setIntensityBias,
+    selectedWorkoutId,
+    setSelectedWorkoutId,
+    selectedWorkout,
+    demoMode,
+    setDemoMode,
+    sessionState,
+    setSessionState,
+    elapsedSec,
+    distanceM,
+    workKj,
+    lapCount,
+    setLapCount,
+    samples,
+    sessionStartIso,
+    notice,
+    showNotice,
+    electronDevices,
+    setElectronDevices,
+    connectHr,
+    connectTrainer,
+    connectPowerMeter,
+    disconnectSlot,
+    handleStartResume,
+    handleReset,
+  } = useTrainerSession()
 
-  // Auto-step ERG target when running a selected structured workout
+  // Deep-link from Calendar or /workouts redirect: /trainer?workoutId=123 or /trainer?tab=workouts
   useEffect(() => {
-    if (sessionState !== 'running' || !selectedWorkout?.steps?.steps?.length) return
+    const wid = searchParams.get('workoutId')
+    const tab = searchParams.get('tab')
+    if (wid) {
+      setSelectedWorkoutId(wid)
+      setControlMode('erg')
+      setActiveTab('cockpit')
+    } else if (tab === 'workouts') {
+      setActiveTab('workouts')
+    }
+  }, [searchParams, setSelectedWorkoutId, setControlMode])
+
+  const switchTab = (next: 'cockpit' | 'workouts') => {
+    setActiveTab(next)
+    const p = new URLSearchParams(searchParams)
+    if (next === 'workouts') {
+      p.set('tab', 'workouts')
+    } else {
+      p.delete('tab')
+    }
+    setSearchParams(p, { replace: true })
+  }
+
+  const handleLaunchWorkout = (workoutId: number) => {
+    setSelectedWorkoutId(String(workoutId))
+    setControlMode('erg')
+    switchTab('cockpit')
+    showNotice('已加载结构化课程并切换至 ERG 模式，可随时点击「开始训练」开骑', 'ok')
+  }
+
+  const activeStepInfo = useMemo(() => {
+    if (!selectedWorkout?.steps?.steps?.length) return null
     let cursor = 0
-    for (const st of selectedWorkout.steps.steps) {
+    for (let i = 0; i < selectedWorkout.steps.steps.length; i++) {
+      const st = selectedWorkout.steps.steps[i]
       const dur = Number(st.duration_sec || 0)
       if (elapsedSec >= cursor && elapsedSec < cursor + dur) {
-        const pct = st.kind === 'ramp'
-          ? (Number(st.power_low || 60) + ((Number(st.power_high || 80) - Number(st.power_low || 60)) * (elapsedSec - cursor)) / Math.max(1, dur))
-          : Number(st.power_low || 70)
-        const w = Math.round((ftp * pct) / 100)
-        if (controlMode === 'erg' && Math.abs(w - targetWatts) >= 2) {
-          setTargetWatts(w)
+        return {
+          index: i + 1,
+          total: selectedWorkout.steps.steps.length,
+          remainingSec: Math.max(0, cursor + dur - elapsedSec),
+          cue: st.cue || st.section || `间歇 ${i + 1}`,
+          cadence: st.cadence_low ? `${st.cadence_low} rpm` : null,
+          progressPct: Math.min(100, (elapsedSec / Math.max(1, selectedWorkout.duration_sec)) * 100),
         }
-        break
       }
       cursor += dur
     }
-  }, [elapsedSec, sessionState, selectedWorkout, ftp, controlMode, targetWatts])
+    return {
+      index: selectedWorkout.steps.steps.length,
+      total: selectedWorkout.steps.steps.length,
+      remainingSec: 0,
+      cue: '课程已完成',
+      cadence: null,
+      progressPct: 100,
+    }
+  }, [selectedWorkout, elapsedSec])
 
-  // Live session KPIs (Avg Power, Avg HR, est TSS)
   const sessionStats = useMemo(() => {
     if (samples.length === 0) return { avgP: null, avgHr: null, estTss: 0 }
     const ps = samples.map((s) => s.power).filter((v): v is number => v != null && v > 0)
@@ -575,7 +196,6 @@ export function TrainerPage() {
     return { avgP, avgHr, estTss }
   }, [samples, ftp, lthr])
 
-  // Save recorded session to Labolab DB
   const saveMut = useMutation({
     mutationFn: () => {
       const devParts = [trainerSensor.name, hrSensor.name, powerSensor.name].filter(Boolean)
@@ -587,7 +207,7 @@ export function TrainerPage() {
         title,
         device_name: devLabel,
         activity_type: 'indoor_trainer',
-        start_time: sessionStartRef.current || new Date().toISOString(),
+        start_time: sessionStartIso || new Date().toISOString(),
         samples,
       })
     },
@@ -597,37 +217,12 @@ export function TrainerPage() {
       qc.invalidateQueries({ queryKey: ['calendar'] })
       qc.invalidateQueries({ queryKey: ['fitness'] })
       showNotice(`训练已保存入库（TSS ${res.tss ?? '--'}），即将跳转到活动分析页...`, 'ok')
-      setSessionState('idle')
+      handleReset()
       setTimeout(() => navigate(`/data/${res.activity_id}`), 900)
     },
     onError: (e: any) => showNotice(`保存失败：${e?.message || String(e)}`, 'err'),
   })
 
-  const handleStartResume = () => {
-    if (sessionState === 'idle') {
-      sessionStartRef.current = new Date().toISOString()
-      distanceRef.current = 0
-      setElapsedSec(0)
-      setDistanceM(0)
-      setWorkKj(0)
-      setLapCount(1)
-      setSamples([])
-    }
-    setSessionState('running')
-  }
-
-  const handleReset = () => {
-    setSessionState('idle')
-    distanceRef.current = 0
-    setElapsedSec(0)
-    setDistanceM(0)
-    setWorkKj(0)
-    setLapCount(1)
-    setSamples([])
-    sessionStartRef.current = null
-  }
-
-  // Rolling 5-minute live telemetry EChart
   const chartOption = useMemo(() => {
     const tail = samples.slice(-300)
     const xData = tail.map((s) => formatClock(s.elapsed_sec))
@@ -701,83 +296,72 @@ export function TrainerPage() {
     }
   }, [samples, controlMode, targetWatts, intensityBias])
 
-  const shownPower = use3sPower ? (livePower3s ?? livePower) : livePower
   const pZone = getPowerZone(shownPower, ftp)
   const hZone = getHrZone(liveHr, lthr)
   const effectiveErgTarget = Math.round((targetWatts * intensityBias) / 100)
 
   return (
     <div className="w-full space-y-4 p-5">
-      {/* Top Sensor Connection Bar (Wahoo ELEMNT / SYSTM style) */}
+      {/* Top Unified Sensor Bar + Tab Switcher & Session Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/80 bg-[#0f131b] px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          {/* 1. Heart Rate Strap (Primary!) */}
-          <button
-            type="button"
-            disabled={hrSensor.connecting}
-            onClick={() => (hrSensor.connected ? disconnectSlot('hr') : connectHr())}
-            className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition ${
-              hrSensor.connected
-                ? 'border-rose-500/40 bg-rose-500/10 text-rose-500'
-                : 'border-slate-700/80 bg-slate-900/60 text-slate-300 hover:border-rose-400/60'
-            }`}
-          >
-            <Heart className={`h-3.5 w-3.5 ${hrSensor.connected ? 'fill-rose-500 text-rose-500 animate-pulse' : 'text-rose-400'}`} />
-            <span>{hrSensor.connecting ? '搜索心率带...' : hrSensor.connected ? hrSensor.name : '连接心率带 (HRS)'}</span>
-            {hrSensor.battery != null && (
-              <span className="inline-flex items-center gap-0.5 font-mono text-[10px] opacity-80">
-                <Battery className="h-3 w-3" /> {hrSensor.battery}%
-              </span>
-            )}
-          </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Sub-view switcher: Cockpit vs. Workouts & ICU */}
+          <div className="inline-flex rounded-xl border border-slate-800 bg-[#090b10] p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => switchTab('cockpit')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+                activeTab === 'cockpit'
+                  ? 'bg-[#FC4C02] text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Activity className="h-3.5 w-3.5" /> 驾驶舱
+            </button>
+            <button
+              type="button"
+              onClick={() => switchTab('workouts')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+                activeTab === 'workouts'
+                  ? 'bg-[#FC4C02] text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5" /> 课程与 ICU
+            </button>
+          </div>
 
-          {/* 2. Smart Trainer (FTMS) */}
           <button
             type="button"
-            disabled={trainerSensor.connecting}
-            onClick={() => (trainerSensor.connected ? disconnectSlot('trainer') : connectTrainer())}
-            className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition ${
-              trainerSensor.connected
-                ? 'border-amber-500/50 bg-amber-500/10 text-amber-500'
-                : 'border-slate-700/80 bg-slate-900/60 text-slate-300 hover:border-amber-400/60'
+            onClick={() => setPairingOpen(true)}
+            className={`inline-flex items-center gap-2.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
+              anySensorActive
+                ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/15'
+                : 'border-[#FC4C02]/50 bg-[#FC4C02]/10 text-[#FC4C02] hover:bg-[#FC4C02]/15'
             }`}
           >
-            {trainerSensor.connected ? (
-              <BluetoothConnected className="h-3.5 w-3.5 text-[#FC4C02]" />
+            {anySensorActive ? (
+              <BluetoothConnected className="h-4 w-4 shrink-0" />
             ) : (
-              <Bluetooth className="h-3.5 w-3.5 text-[#FC4C02]" />
+              <Bluetooth className="h-4 w-4 shrink-0" />
             )}
-            <span>
-              {trainerSensor.connecting
-                ? '搜索骑行台...'
-                : trainerSensor.connected
-                ? trainerSensor.name
-                : '连接智能骑行台 (FTMS)'}
+            <span>蓝牙设备配对</span>
+            <span className="flex items-center gap-1.5 border-l border-current/20 pl-2 font-mono text-[11px]">
+              <span className={`inline-flex items-center gap-0.5 ${hrSensor.connected || demoMode ? 'text-rose-500' : 'opacity-40'}`}>
+                <Heart className="h-3 w-3 fill-current" />
+                {liveHr ?? '--'}
+              </span>
+              <span className={`inline-flex items-center gap-0.5 ${trainerSensor.connected || powerSensor.connected || demoMode ? 'text-[#FC4C02]' : 'opacity-40'}`}>
+                <Zap className="h-3 w-3" />
+                {shownPower ?? '--'}W
+              </span>
+              <span className={`inline-flex items-center gap-0.5 ${trainerSensor.connected || powerSensor.connected || demoMode ? 'text-amber-500' : 'opacity-40'}`}>
+                <Gauge className="h-3 w-3" />
+                {liveCadence ?? '--'}
+              </span>
             </span>
           </button>
 
-          {/* 3. Power Meter / Cadence Sensor (CPS / CSC) */}
-          <button
-            type="button"
-            disabled={powerSensor.connecting}
-            onClick={() => (powerSensor.connected ? disconnectSlot('power') : connectPowerMeter())}
-            className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition ${
-              powerSensor.connected
-                ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-500'
-                : 'border-slate-700/80 bg-slate-900/60 text-slate-300 hover:border-cyan-400/60'
-            }`}
-          >
-            <Zap className="h-3.5 w-3.5 text-cyan-500" />
-            <span>
-              {powerSensor.connecting
-                ? '搜索功率/踏频...'
-                : powerSensor.connected
-                ? powerSensor.name
-                : '功率计 / 踏频器'}
-            </span>
-          </button>
-
-          {/* Demo Simulator Toggle */}
           <button
             type="button"
             onClick={() => setDemoMode((v) => !v)}
@@ -788,7 +372,7 @@ export function TrainerPage() {
             }`}
           >
             <FlaskConical className="h-3.5 w-3.5" />
-            {demoMode ? '模拟数据中' : '模拟测试'}
+            {demoMode ? '模拟中' : '模拟'}
           </button>
         </div>
 
@@ -800,7 +384,7 @@ export function TrainerPage() {
             className="max-w-[190px] rounded-lg border border-slate-700/80 bg-[#090b10] px-2.5 py-1.5 text-xs text-slate-200 focus:border-[#FC4C02] focus:outline-none"
           >
             <option value="free">自由骑行 / 手动控台</option>
-            {(workouts || []).map((w) => (
+            {workouts.map((w) => (
               <option key={w.id} value={String(w.id)}>
                 {w.title} ({Math.round(w.duration_sec / 60)}m)
               </option>
@@ -856,11 +440,10 @@ export function TrainerPage() {
         </div>
       </div>
 
-      {/* Browser support / Status notification */}
       {!bleSupported && (
         <div className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-700">
           <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>当前浏览器未启用 Web Bluetooth API，请使用 Chrome / Edge 或 LABOLAB Windows 客户端直连蓝牙设备（也可先点击右上角「模拟测试」体验）。</span>
+          <span>当前浏览器未启用 Web Bluetooth API，请使用 Chrome / Edge 或 LABOLAB Windows 客户端直连蓝牙设备（也可先点击「模拟」体验）。</span>
         </div>
       )}
       {notice && (
@@ -876,9 +459,12 @@ export function TrainerPage() {
         </div>
       )}
 
-      {/* Wahoo-Style Big-Digit Primary Telemetry Grid */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-        {/* Heart Rate Card (Front & Center for HR strap focus) */}
+      {activeTab === 'workouts' ? (
+        <WorkoutsStudio embedded onLaunchWorkout={handleLaunchWorkout} />
+      ) : (
+        <>
+          {/* Wahoo-Style Big-Digit Primary Telemetry Grid */}
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
         <div className="relative overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f131b] p-5 md:col-span-4">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -909,7 +495,6 @@ export function TrainerPage() {
           </div>
         </div>
 
-        {/* Power Card (Wahoo Big Digit + Power Zone Ribbon) */}
         <div className="relative overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f131b] p-5 md:col-span-5">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -949,7 +534,6 @@ export function TrainerPage() {
             )}
           </div>
 
-          {/* Wahoo 7-Zone Indicator Bar */}
           <div className="mt-4 grid grid-cols-7 gap-1">
             {POWER_ZONES.map((z) => {
               const active = pZone.id === z.id && (shownPower ?? 0) > 0
@@ -969,7 +553,6 @@ export function TrainerPage() {
           </div>
         </div>
 
-        {/* Cadence & Speed & Session Timer Column */}
         <div className="grid grid-cols-2 gap-3 md:col-span-3">
           <div className="rounded-2xl border border-slate-800/80 bg-[#0f131b] p-4">
             <div className="flex items-center gap-1 text-[11px] font-medium text-slate-400">
@@ -1010,6 +593,40 @@ export function TrainerPage() {
         </div>
       </div>
 
+      {/* Structured Workout Interval HUD */}
+      {selectedWorkout && selectedWorkout.steps && (
+        <div className="rounded-2xl border border-slate-800/80 bg-[#0f131b] p-4">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="rounded-md bg-[#FC4C02]/15 px-2 py-0.5 font-semibold text-[#FC4C02]">
+                课程模式
+              </span>
+              <span className="font-semibold text-white">{selectedWorkout.title}</span>
+              {activeStepInfo && (
+                <span className="text-slate-400">
+                  · 第 {activeStepInfo.index}/{activeStepInfo.total} 段 · {activeStepInfo.cue}
+                  {activeStepInfo.cadence ? ` (${activeStepInfo.cadence})` : ''}
+                </span>
+              )}
+            </div>
+            {activeStepInfo && (
+              <span className="font-mono text-xs font-bold text-[#FC4C02]">
+                本段剩余 {formatClock(activeStepInfo.remainingSec)}
+              </span>
+            )}
+          </div>
+          <div className="relative">
+            <WorkoutChartSvg stepsDoc={selectedWorkout.steps} height={74} />
+            {activeStepInfo && (
+              <div
+                className="pointer-events-none absolute bottom-0 top-0 w-0.5 bg-[#FC4C02] shadow-[0_0_8px_#FC4C02]"
+                style={{ left: `${activeStepInfo.progressPct}%` }}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Live Rolling Telemetry Strip Chart */}
       <div className="rounded-2xl border border-slate-800/80 bg-[#0f131b] p-4">
         <div className="mb-2 flex items-center justify-between text-xs">
@@ -1017,15 +634,15 @@ export function TrainerPage() {
             <Radio className="h-3.5 w-3.5 text-[#FC4C02]" /> 实时功率 / 心率遥测曲线（近 5 分钟）
           </span>
           <span className="font-mono text-[11px] text-slate-400">
-            采样点 {samples.length} · 1Hz
+            采样点 {samples.length} · 1Hz · 切换页面保持蓝牙常连
           </span>
         </div>
         {samples.length > 1 ? (
           <EChartBox option={chartOption} height={210} />
         ) : (
           <div className="flex h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 text-center text-xs text-slate-500">
-            <p>连接心率带或智能骑行台后，点击右上角「开始训练」即可实时绘制功率与心率曲线。</p>
-            <p className="mt-1 text-[11px] text-slate-400">支持纯心率带单独训练记录，也支持 FTMS 智能骑行台 ERG / 阻力 / 坡度双向控制。</p>
+            <p>点击左上角「蓝牙设备配对」连接心率带或智能骑行台，点击「开始训练」即可实时记录。</p>
+            <p className="mt-1 text-[11px] text-slate-400">训练与蓝牙连接由应用全局常驻托管，切换至课程/日历/地图等任意页面均不会断连。</p>
           </div>
         )}
       </div>
@@ -1033,7 +650,6 @@ export function TrainerPage() {
       {/* Wahoo-Style Bottom FTMS Control Dock */}
       <div className="rounded-2xl border border-slate-800/80 bg-[#0f131b] p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Mode Switcher */}
           <div className="inline-flex rounded-xl border border-slate-800 bg-[#090b10] p-1 text-xs">
             {(
               [
@@ -1057,7 +673,6 @@ export function TrainerPage() {
             ))}
           </div>
 
-          {/* Mode-Specific Controls */}
           {controlMode === 'erg' && (
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -1091,7 +706,6 @@ export function TrainerPage() {
               >
                 +10W
               </button>
-
               <div className="ml-2 flex items-center gap-1">
                 {[55, 72, 88, 100, 115].map((pct) => (
                   <button
@@ -1167,7 +781,6 @@ export function TrainerPage() {
             </div>
           )}
 
-          {/* Intensity Bias & PowerMatch */}
           <div className="flex items-center gap-2 text-xs">
             <div className="flex items-center gap-1 rounded-lg border border-slate-800 px-2 py-1 font-mono text-[11px] text-slate-400">
               <span>强度</span>
@@ -1203,6 +816,29 @@ export function TrainerPage() {
           </div>
         </div>
       </div>
+        </>
+      )}
+
+      {/* Unified Zwift-Style Sensor Pairing Hub Modal */}
+      <SensorPairingModal
+        open={pairingOpen}
+        onClose={() => setPairingOpen(false)}
+        bleSupported={bleSupported}
+        hrSensor={hrSensor}
+        trainerSensor={trainerSensor}
+        powerSensor={powerSensor}
+        liveHr={liveHr}
+        livePower={shownPower}
+        liveCadence={liveCadence}
+        powerMatch={powerMatch}
+        onTogglePowerMatch={() => setPowerMatch((v) => !v)}
+        demoMode={demoMode}
+        onToggleDemoMode={() => setDemoMode((v) => !v)}
+        onConnectHr={connectHr}
+        onConnectTrainer={connectTrainer}
+        onConnectPower={connectPowerMeter}
+        onDisconnect={disconnectSlot}
+      />
 
       {/* Electron Desktop Bluetooth Device Picker Modal */}
       {electronDevices !== null && (
