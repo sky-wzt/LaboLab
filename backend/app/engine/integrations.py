@@ -27,6 +27,7 @@ import httpx
 
 from app.db.database import Database
 from app.db.vault import LocalVault
+from app.engine.fit_parser import classify_activity_type
 from app.engine.ingest import ingest_file, toggle_activity_gcj02
 from app.engine.workout_dsl import estimate_workout_load, parse_dsl
 
@@ -352,9 +353,16 @@ def _ingest_icu_summary_fallback(db: Database, a: dict[str, Any], icu_id: str) -
     if len(start_str) == 10:
         start_str += " 08:00:00"
     title = str(a.get("name") or f"ICU 活动 {icu_id}")
-    raw_type = str(a.get("type") or "Ride").lower()
-    sport_type = "cycling" if "ride" in raw_type or "cycl" in raw_type else ("running" if "run" in raw_type else "other")
-    act_type = "indoor_cycling" if "virtual" in raw_type or a.get("trainer") else ("outdoor_cycling" if sport_type == "cycling" else raw_type)
+    raw_type = str(a.get("type") or "Ride")
+    has_gps = bool(a.get("start_latlng")) or (not bool(a.get("trainer")) and "virtual" not in raw_type.lower())
+    sport_type, act_type = classify_activity_type(
+        raw_sport=raw_type,
+        title=title,
+        device_name=str(a.get("device_name") or ""),
+        has_gps=has_gps,
+        is_trainer=bool(a.get("trainer")),
+        is_commute=bool(a.get("commute")),
+    )
     moving_sec = int(a.get("moving_time") or a.get("elapsed_time") or 0)
     elapsed_sec = int(a.get("elapsed_time") or moving_sec)
     dist_m = float(a.get("distance") or 0.0)
@@ -451,7 +459,7 @@ def sync_icu_activities(
 
                 with db.connect() as conn:
                     already = conn.execute(
-                        "SELECT id, coord_mode FROM activities WHERE external_icu_id = ? AND record_status = 'active'",
+                        "SELECT id, coord_mode FROM activities WHERE external_icu_id = ? AND record_status IN ('active', 'merged')",
                         (icu_id,),
                     ).fetchone()
                 if already:
@@ -496,11 +504,27 @@ def sync_icu_activities(
                     )
                     if res["status"] == "ingested":
                         ingested += 1
+                        remote_type = str(a.get("type") or "")
+                        remote_title = a.get("name")
+                        r_sport, r_act = classify_activity_type(
+                            raw_sport=remote_type,
+                            title=str(remote_title or ""),
+                            device_name=str(a.get("device_name") or ""),
+                            has_gps=not bool(a.get("trainer")),
+                            is_trainer=bool(a.get("trainer")),
+                            is_commute=bool(a.get("commute")),
+                        )
                         with db.connect() as conn:
-                            conn.execute(
-                                "UPDATE activities SET title = COALESCE(?, title), external_icu_id = ? WHERE id = ?",
-                                (a.get("name"), icu_id, res["activity_id"]),
-                            )
+                            if r_sport == "cycling" and r_act not in ("road_cycling", "outdoor_cycling"):
+                                conn.execute(
+                                    "UPDATE activities SET title = COALESCE(?, title), external_icu_id = ?, activity_type = ? WHERE id = ?",
+                                    (remote_title, icu_id, r_act, res["activity_id"]),
+                                )
+                            else:
+                                conn.execute(
+                                    "UPDATE activities SET title = COALESCE(?, title), external_icu_id = ? WHERE id = ?",
+                                    (remote_title, icu_id, res["activity_id"]),
+                                )
                     elif res["status"] == "duplicate":
                         duplicates += 1
                         if res.get("activity_id"):
@@ -851,7 +875,7 @@ def sync_igpsport_activities(
 
                 with db.connect() as conn:
                     already = conn.execute(
-                        "SELECT id FROM activities WHERE external_igp_id = ? AND record_status = 'active'",
+                        "SELECT id FROM activities WHERE external_igp_id = ? AND record_status IN ('active', 'merged')",
                         (ride_id,),
                     ).fetchone()
                 if already:

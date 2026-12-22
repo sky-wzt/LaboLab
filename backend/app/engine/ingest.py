@@ -98,7 +98,19 @@ def _default_title(start_time: datetime, activity_type: str, fallback_stem: str)
     h = start_time.hour
     period = "晨骑" if 5 <= h < 11 else "午间骑行" if 11 <= h < 14 else "下午骑行" if 14 <= h < 18 else "夜骑"
     if activity_type == "indoor_trainer":
-        return f"室内骑行台训练 {start_time.strftime('%m-%d')}"
+        return f"骑行台训练 {start_time.strftime('%m-%d')}"
+    if activity_type == "virtual_ride":
+        return f"虚拟骑行 {start_time.strftime('%m-%d')}"
+    if activity_type == "mountain_biking":
+        return f"山地骑行 {start_time.strftime('%m-%d')}"
+    if activity_type == "gravel_cycling":
+        return f"砾石骑行 {start_time.strftime('%m-%d')}"
+    if activity_type == "tt_triathlon":
+        return f"计时赛训练 {start_time.strftime('%m-%d')}"
+    if activity_type == "commute_cycling":
+        return f"通勤骑行 {start_time.strftime('%m-%d')}"
+    if activity_type == "ebike_ride":
+        return f"电助力骑行 {start_time.strftime('%m-%d')}"
     if activity_type == "running":
         return f"跑步记录 {start_time.strftime('%m-%d')}"
     return f"{period} {start_time.strftime('%m-%d')}" if fallback_stem.isdigit() else fallback_stem

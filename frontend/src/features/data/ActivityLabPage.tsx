@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import * as echarts from 'echarts'
-import { ArrowLeft, Compass, Mountain, SlidersHorizontal, Pencil, Zap, Award } from 'lucide-react'
+import { ArrowLeft, Compass, Mountain, SlidersHorizontal, Pencil, Zap, Award, GitMerge, Undo2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatClock, formatDuration } from '@/lib/format'
 import { EChartBox } from '@/components/EChartBox'
 import { CompositeRouteMap, type CompositeRouteItem } from '@/features/geo/CompositeRouteMap'
 import type { MapStyleId } from '@/features/geo/mapPrefs'
+import {
+  CYCLING_SUBTYPE_LIST,
+  OTHER_SPORT_TYPE_LIST,
+  getActivityTypeMeta,
+  normalizeActivityType,
+} from '@/lib/activityTypes'
 
 const DUR_LABELS: Record<number, string> = {
   1: '1s',
@@ -32,6 +38,7 @@ const DUR_LABELS: Record<number, string> = {
 
 export function ActivityLabPage() {
   const { id } = useParams()
+  const navigate = useNavigate()
   const actId = Number(id)
   const qc = useQueryClient()
 
@@ -86,6 +93,28 @@ export function ActivityLabPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['activity', actId] })
       qc.invalidateQueries({ queryKey: ['activity-streams', actId] })
+    },
+  })
+
+  const typeMut = useMutation({
+    mutationFn: (activity_type: string) => api.patchActivity(actId, { activity_type }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['activity', actId] })
+      qc.invalidateQueries({ queryKey: ['activities'] })
+      qc.invalidateQueries({ queryKey: ['overview'] })
+      qc.invalidateQueries({ queryKey: ['calendar'] })
+    },
+  })
+
+  const unmergeMut = useMutation({
+    mutationFn: () => api.unmergeActivity(actId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['activities'] })
+      qc.invalidateQueries({ queryKey: ['activity-overlaps'] })
+      qc.invalidateQueries({ queryKey: ['overview'] })
+      qc.invalidateQueries({ queryKey: ['calendar'] })
+      qc.invalidateQueries({ queryKey: ['geo-routes'] })
+      navigate('/data')
     },
   })
 
@@ -436,8 +465,55 @@ export function ActivityLabPage() {
             <ArrowLeft className="h-4 w-4" />
           </Link>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-lg font-semibold text-white">{detail.title}</h1>
+              {(() => {
+                const meta = getActivityTypeMeta(detail.activity_type, detail.sport_type)
+                const curVal = normalizeActivityType(detail.activity_type, detail.sport_type)
+                return (
+                  <label
+                    title="点击修改该活动的骑行/运动类型"
+                    style={{
+                      backgroundColor: meta.bg,
+                      borderColor: meta.border,
+                      color: meta.text,
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: meta.accent }} />
+                    <select
+                      value={curVal}
+                      disabled={typeMut.isPending}
+                      onChange={(e) => typeMut.mutate(e.target.value)}
+                      style={{ color: meta.text }}
+                      className="cursor-pointer bg-transparent text-[11px] font-medium focus:outline-none"
+                    >
+                      <optgroup label="骑行细分类型">
+                        {CYCLING_SUBTYPE_LIST.map((t) => (
+                          <option key={t.value} value={t.value} className="text-slate-900">
+                            {t.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="其他运动">
+                        {OTHER_SPORT_TYPE_LIST.map((t) => (
+                          <option key={t.value} value={t.value} className="text-slate-900">
+                            {t.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </select>
+                  </label>
+                )
+              })()}
+              {detail.merged_from && (
+                <span
+                  title={`由 ${detail.merged_from.sources.map((s) => `${s.title} (${s.device || 'Unknown'})`).join(' + ')} 融合生成`}
+                  className="inline-flex items-center gap-1 rounded-full border border-indigo-400/35 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-indigo-600"
+                >
+                  <GitMerge className="h-3 w-3" /> 双源融合
+                </span>
+              )}
               {prList.length > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300 ring-1 ring-amber-500/30">
                   <Award className="h-3 w-3" /> 刷新 {prList.length} 项峰值 PR
@@ -451,6 +527,20 @@ export function ActivityLabPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {detail.merged_from && (
+            <button
+              type="button"
+              disabled={unmergeMut.isPending}
+              onClick={() => {
+                if (confirm('确定撤销本次双源融合，并恢复原始的两条独立活动记录吗？')) {
+                  unmergeMut.mutate()
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-600 transition hover:bg-rose-500/20 disabled:opacity-50"
+            >
+              <Undo2 className="h-3.5 w-3.5" /> {unmergeMut.isPending ? '撤销中...' : '撤销融合'}
+            </button>
+          )}
           <button
             onClick={() => {
               setEditForm({ name: detail.title, feel: '', rpe: '', description: '' })

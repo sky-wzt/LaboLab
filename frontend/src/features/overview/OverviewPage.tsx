@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { Upload, ArrowRight, Flame, Mountain, Clock, Route, Calendar, Trophy, HeartPulse } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
+import { ActivityTypeBadge } from '@/lib/activityTypes'
 import { WorkoutChartSvg } from '@/components/WorkoutChartSvg'
 import { EChartBox } from '@/components/EChartBox'
 
@@ -276,7 +277,10 @@ export function OverviewPage() {
                     className="flex items-center justify-between gap-4 py-2.5 transition hover:bg-slate-800/30 -mx-2 px-2 rounded-lg"
                   >
                     <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-slate-100">{r.title}</div>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="truncate text-sm font-medium text-slate-100">{r.title}</span>
+                        <ActivityTypeBadge activityType={r.activity_type} sportType={r.sport_type} compact />
+                      </div>
                       <div className="mt-0.5 text-[11px] text-slate-500 font-mono">
                         {r.start_time.slice(0, 16)} · {(r.distance_m / 1000).toFixed(1)} km · {Math.round(r.elevation_gain_m)} m
                       </div>

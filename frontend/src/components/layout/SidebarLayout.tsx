@@ -16,7 +16,7 @@ import {
   PanelLeftOpen,
 } from 'lucide-react'
 import { api } from '@/lib/api'
-import { BootSplashOverlay } from './BootSplashOverlay'
+import { BootSplashOverlay, LabolabWordmark } from './BootSplashOverlay'
 
 const SYNC_RANGE_KEY = 'labolab_sync_range_days'
 const SIDEBAR_COLLAPSED_KEY = 'labolab_sidebar_collapsed_v1'
@@ -33,9 +33,9 @@ const PRIMARY_NAV_ITEMS = [
   { to: '/data', label: 'Data', cn: '数据', icon: Database, ready: true },
   { to: '/fitness', label: 'Fitness', cn: '体能', icon: Activity, ready: true },
   { to: '/geo', label: 'Map', cn: '地图', icon: Map, ready: true },
-  { to: '/trainer', label: 'Trainer', cn: '骑行台', icon: Bluetooth, ready: false },
-  { to: '/garage', label: 'Garage', cn: '车库', icon: Bike, ready: false },
-  { to: '/toolbox', label: 'Toolbox', cn: '工具箱', icon: Wrench, ready: false },
+  { to: '/trainer', label: 'Trainer', cn: '骑行台', icon: Bluetooth, ready: true },
+  { to: '/garage', label: 'Garage', cn: '车库', icon: Bike, ready: true },
+  { to: '/toolbox', label: 'Toolbox', cn: '工具箱', icon: Wrench, ready: true },
 ]
 
 const BOTTOM_NAV_ITEMS = [{ to: '/settings', label: 'Settings', cn: '设置', icon: Settings, ready: true }]
@@ -151,19 +151,18 @@ export function SidebarLayout() {
           <div className="flex min-w-0 items-center gap-2.5">
             <img
               id="labolab-sidebar-logo"
-              src="/logo.png"
+              src="/logo.png?v=2"
               alt="LABOLAB"
               onDoubleClick={() => setShowBootSplash(true)}
               title="双击重播开机动画"
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-              className={`shrink-0 cursor-pointer ring-1 ring-cyan-400/30 transition-all duration-200 ${
-                collapsed ? 'h-9 w-9 rounded-xl' : 'h-8 w-8 rounded-lg'
+              className={`shrink-0 cursor-pointer transition-all duration-200 ${
+                collapsed ? 'h-9 w-9' : 'h-8 w-8'
               }`}
             />
             {!collapsed && (
-              <div className="min-w-0">
-                <div className="truncate text-sm font-bold tracking-wider text-white">LABOLAB</div>
-                <div className="truncate text-[10px] font-mono text-slate-400">v0.1.7 · Local Lab</div>
+              <div className="flex min-w-0 items-center">
+                <LabolabWordmark height={23} />
               </div>
             )}
           </div>

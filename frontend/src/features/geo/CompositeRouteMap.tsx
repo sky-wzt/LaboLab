@@ -7,6 +7,8 @@ export interface CompositeRouteItem {
   id: number
   title: string
   date: string
+  sport_type?: string
+  activity_type?: string
   distance_m: number
   elevation_gain_m: number
   coord_mode?: string

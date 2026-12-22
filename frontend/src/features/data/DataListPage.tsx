@@ -9,64 +9,82 @@ import {
   CheckCircle2,
   Calendar,
   Cpu,
-  Activity,
+  Bike,
   RotateCcw,
+  Sparkles,
+  GitMerge,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
+import {
+  ActivityTypeBadge,
+  CYCLING_SUBTYPE_LIST,
+  OTHER_SPORT_TYPE_LIST,
+  normalizeActivityType,
+} from '@/lib/activityTypes'
+import { FusionModal } from './FusionModal'
 
 const DATA_FILTER_KEY = 'labolab_data_filters_v1'
 
-const SPORT_LABELS: Record<string, string> = {
-  cycling: '骑行',
-  running: '跑步',
-  swimming: '游泳',
-  walking: '徒步/步行',
-  hiking: '登山',
-  strength: '力量训练',
-  other: '其他运动',
-}
-
-function loadDataFilters(): { sportType: string; year: string; device: string } {
+function loadDataFilters(): { typeFilter: string; year: string; device: string } {
   try {
     const raw = localStorage.getItem(DATA_FILTER_KEY)
-    if (!raw) return { sportType: 'all', year: 'all', device: 'all' }
+    if (!raw) return { typeFilter: 'all', year: 'all', device: 'all' }
     const p = JSON.parse(raw)
+    let tf = 'all'
+    if (typeof p.typeFilter === 'string') {
+      tf = p.typeFilter
+    } else if (typeof p.sportType === 'string' && p.sportType !== 'all') {
+      tf = p.sportType === 'cycling' ? 'sport:cycling' : `act:${p.sportType}`
+    }
     return {
-      sportType: typeof p.sportType === 'string' ? p.sportType : 'all',
+      typeFilter: tf,
       year: typeof p.year === 'string' ? p.year : 'all',
       device: typeof p.device === 'string' ? p.device : 'all',
     }
   } catch {
-    return { sportType: 'all', year: 'all', device: 'all' }
+    return { typeFilter: 'all', year: 'all', device: 'all' }
   }
 }
 
 export function DataListPage() {
   const initFilters = useMemo(() => loadDataFilters(), [])
-  const [sportType, setSportType] = useState(initFilters.sportType)
+  const [typeFilter, setTypeFilter] = useState(initFilters.typeFilter)
   const [year, setYear] = useState(initFilters.year)
   const [device, setDevice] = useState(initFilters.device)
   const [search, setSearch] = useState('')
   const [uploadReport, setUploadReport] = useState<string | null>(null)
+  const [reclassifyMsg, setReclassifyMsg] = useState<string | null>(null)
+  const [fusionOpen, setFusionOpen] = useState(false)
   const [dragActive, setDragActive] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const qc = useQueryClient()
 
   useEffect(() => {
     try {
-      localStorage.setItem(DATA_FILTER_KEY, JSON.stringify({ sportType, year, device }))
+      localStorage.setItem(DATA_FILTER_KEY, JSON.stringify({ typeFilter, year, device }))
     } catch {
       // ignore
     }
-  }, [sportType, year, device])
+  }, [typeFilter, year, device])
+
+  const queryFilterParams = useMemo(() => {
+    if (typeFilter === 'all') return {}
+    if (typeFilter.startsWith('sport:')) {
+      return { sport_type: typeFilter.slice(6) }
+    }
+    if (typeFilter.startsWith('act:')) {
+      return { activity_type: typeFilter.slice(4) }
+    }
+    return { activity_type: typeFilter }
+  }, [typeFilter])
 
   const { data, isLoading } = useQuery({
-    queryKey: ['activities', sportType, year, device, search],
-    queryFn: () => api.listActivities({ sport_type: sportType, year, device, search }),
+    queryKey: ['activities', typeFilter, year, device, search],
+    queryFn: () => api.listActivities({ ...queryFilterParams, year, device, search }),
   })
 
-  const hasActiveFilter = sportType !== 'all' || year !== 'all' || device !== 'all' || search.trim() !== ''
+  const hasActiveFilter = typeFilter !== 'all' || year !== 'all' || device !== 'all' || search.trim() !== ''
   const filteredSummary = useMemo(() => {
     const list = data?.activities || []
     let distM = 0
@@ -82,16 +100,33 @@ export function DataListPage() {
     }
   }, [data?.activities])
 
-  const sportOptions = useMemo(() => {
-    const fromApi = data?.facets?.sport_types || []
-    if (fromApi.length === 0) {
-      return [
-        { value: 'cycling', count: 0 },
-        { value: 'running', count: 0 },
-      ]
+  const facetCounts = useMemo(() => {
+    const actMap: Record<string, number> = {}
+    for (const item of data?.facets?.activity_types || []) {
+      const k = normalizeActivityType(item.value)
+      actMap[k] = (actMap[k] || 0) + item.count
     }
-    return fromApi
-  }, [data?.facets?.sport_types])
+    const sportMap: Record<string, number> = {}
+    for (const item of data?.facets?.sport_types || []) {
+      sportMap[item.value] = item.count
+    }
+    return { actMap, sportMap }
+  }, [data?.facets?.activity_types, data?.facets?.sport_types])
+
+  const reclassifyMut = useMutation({
+    mutationFn: () => api.reclassifyActivities(),
+    onSuccess: (res) => {
+      setReclassifyMsg(
+        res.updated > 0
+          ? `已完成扫描：共 ${res.total} 条活动，更新了 ${res.updated} 条骑行细分类型`
+          : `已完成扫描（共 ${res.total} 条），所有活动类型均已是最新`
+      )
+      qc.invalidateQueries({ queryKey: ['activities'] })
+      qc.invalidateQueries({ queryKey: ['overview'] })
+      qc.invalidateQueries({ queryKey: ['calendar'] })
+      setTimeout(() => setReclassifyMsg(null), 5000)
+    },
+  })
 
   const uploadMut = useMutation({
     mutationFn: (files: File[]) => api.uploadActivities(files),
@@ -103,6 +138,21 @@ export function DataListPage() {
       qc.invalidateQueries({ queryKey: ['activities'] })
       qc.invalidateQueries({ queryKey: ['overview'] })
       qc.invalidateQueries({ queryKey: ['calendar'] })
+    },
+  })
+
+  const batchMergeMut = useMutation({
+    mutationFn: () => api.batchMergeActivities(),
+    onSuccess: (res) => {
+      setReclassifyMsg(
+        `双源智能融合完成：已合并 ${res.merged_count} 组重叠活动（原始记录已安全归档，支持在活动详情页一键撤销）`
+      )
+      qc.invalidateQueries({ queryKey: ['activities'] })
+      qc.invalidateQueries({ queryKey: ['activity-overlaps'] })
+      qc.invalidateQueries({ queryKey: ['overview'] })
+      qc.invalidateQueries({ queryKey: ['calendar'] })
+      qc.invalidateQueries({ queryKey: ['geo-routes'] })
+      setTimeout(() => setReclassifyMsg(null), 6000)
     },
   })
 
@@ -175,14 +225,42 @@ export function DataListPage() {
         )}
       </div>
 
-      {/* Dual-recording overlap alert */}
+      {/* Dual-recording overlap alert + One-click Smart Fusion */}
       {data?.overlap_alerts && data.overlap_alerts.length > 0 && (
-        <div className="flex items-center gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-          <span>
-            检测到 {data.overlap_alerts.length} 组时间重叠的疑似双录活动（间隔 ≤10 分钟，如「
-            {data.overlap_alerts[0].activity_a.title}」与「{data.overlap_alerts[0].activity_b.title}」），双源智能融合引擎将在 v0.2 开放一键合并。
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+            <span>
+              检测到 <strong>{data.overlap_alerts.length}</strong> 组时间重叠的疑似双录活动（间隔 ≤10 分钟，如「
+              {data.overlap_alerts[0].activity_a.title}」与「{data.overlap_alerts[0].activity_b.title}」）。
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setFusionOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-white/90 px-3 py-1 text-xs font-medium text-amber-900 transition hover:bg-white"
+            >
+              <GitMerge className="h-3.5 w-3.5 text-[#FC4C02]" /> 逐组融合工作台
+            </button>
+            <button
+              type="button"
+              disabled={batchMergeMut.isPending}
+              onClick={() => {
+                if (
+                  confirm(
+                    `确定一键智能合并全部 ${data.overlap_alerts.length} 组双录活动吗？\n系统将按 1Hz 时间戳自动优选 GPS/功率/心率/踏频通道，原记录安全归档并支持随时撤销。`
+                  )
+                ) {
+                  batchMergeMut.mutate()
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#FC4C02] px-3 py-1 text-xs font-semibold text-white shadow-sm transition hover:bg-[#E34402] disabled:opacity-50"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {batchMergeMut.isPending ? '正在智能融合...' : `一键合并全部 (${data.overlap_alerts.length})`}
+            </button>
+          </div>
         </div>
       )}
 
@@ -237,31 +315,61 @@ export function DataListPage() {
           </select>
         </label>
 
-        {/* Sport Type Filter */}
+        {/* Cycling Subtype & Sport Filter */}
         <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0f131b] px-2.5 py-1.5 text-xs text-slate-300">
-          <Activity className="h-3.5 w-3.5 text-emerald-400" />
+          <Bike className="h-3.5 w-3.5 text-emerald-400" />
           <select
-            value={sportType}
-            onChange={(e) => setSportType(e.target.value)}
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
             className="bg-transparent text-xs text-white focus:outline-none"
           >
             <option value="all" className="bg-[#0f131b]">
-              全部运动类型
+              全部骑行/运动类型
             </option>
-            {sportOptions.map((s) => (
-              <option key={s.value} value={s.value} className="bg-[#0f131b]">
-                {SPORT_LABELS[s.value] || s.value}
-                {s.count > 0 ? ` (${s.count})` : ''}
-              </option>
-            ))}
+            <option value="sport:cycling" className="bg-[#0f131b]">
+              全部骑行{facetCounts.sportMap.cycling ? ` (${facetCounts.sportMap.cycling})` : ''}
+            </option>
+            <optgroup label="骑行细分类型" className="bg-[#0f131b]">
+              {CYCLING_SUBTYPE_LIST.map((t) => {
+                const cnt = facetCounts.actMap[t.value] || 0
+                return (
+                  <option key={t.value} value={`act:${t.value}`} className="bg-[#0f131b]">
+                    {t.label}
+                    {cnt > 0 ? ` (${cnt})` : ''}
+                  </option>
+                )
+              })}
+            </optgroup>
+            <optgroup label="其他运动" className="bg-[#0f131b]">
+              {OTHER_SPORT_TYPE_LIST.map((t) => {
+                const cnt = facetCounts.actMap[t.value] || 0
+                return (
+                  <option key={t.value} value={`act:${t.value}`} className="bg-[#0f131b]">
+                    {t.label}
+                    {cnt > 0 ? ` (${cnt})` : ''}
+                  </option>
+                )
+              })}
+            </optgroup>
           </select>
         </label>
+
+        <button
+          type="button"
+          disabled={reclassifyMut.isPending}
+          onClick={() => reclassifyMut.mutate()}
+          title="重新扫描已入库活动的 FIT 运动子类型与标题，自动细分公路/山地/砾石/骑行台/虚拟骑行等"
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-cyan-500/40 hover:text-cyan-300 disabled:opacity-50"
+        >
+          <Sparkles className="h-3 w-3 text-amber-400" />
+          {reclassifyMut.isPending ? '识别中...' : '识别骑行类型'}
+        </button>
 
         {hasActiveFilter && (
           <button
             type="button"
             onClick={() => {
-              setSportType('all')
+              setTypeFilter('all')
               setYear('all')
               setDevice('all')
               setSearch('')
@@ -278,6 +386,13 @@ export function DataListPage() {
           <span className="text-emerald-300">{filteredSummary.elevationM} m</span>
         </div>
       </div>
+
+      {reclassifyMsg && (
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-300">
+          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+          <span>{reclassifyMsg}</span>
+        </div>
+      )}
 
       {/* Table */}
       <div className="overflow-x-auto rounded-xl border border-slate-800/80 bg-[#0f131b]">
@@ -315,11 +430,23 @@ export function DataListPage() {
                 <tr key={a.id} className="transition hover:bg-slate-800/30">
                   <td className="px-4 py-3 text-slate-400">{a.start_time.slice(0, 10)}</td>
                   <td className="px-3 py-3 font-sans">
-                    <Link to={`/data/${a.id}`} className="font-medium text-slate-100 hover:text-cyan-300">
-                      {a.title}
-                    </Link>
-                    <div className="text-[10px] text-slate-500">
-                      {a.device_name || 'Unknown'} · {a.bike_name || a.sport_type}
+                    <div className="flex items-center gap-2">
+                      <Link to={`/data/${a.id}`} className="font-medium text-slate-100 hover:text-cyan-300">
+                        {a.title}
+                      </Link>
+                      <ActivityTypeBadge activityType={a.activity_type} sportType={a.sport_type} compact />
+                      {a.merged_from_json && (
+                        <span
+                          title="双源智能融合记录（点击进入详情可查看来源或撤销融合）"
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-indigo-400/35 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-600"
+                        >
+                          <GitMerge className="h-2.5 w-2.5" /> 融合
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-500">
+                      {a.device_name || 'Unknown'}
+                      {a.bike_name ? ` · ${a.bike_name}` : ''}
                     </div>
                   </td>
                   <td className="px-3 py-3 text-right text-slate-200">{(a.distance_m / 1000).toFixed(1)} km</td>
@@ -353,6 +480,14 @@ export function DataListPage() {
           </tbody>
         </table>
       </div>
+      <FusionModal
+        open={fusionOpen}
+        onClose={() => setFusionOpen(false)}
+        onMerged={(msg) => {
+          setReclassifyMsg(msg)
+          setTimeout(() => setReclassifyMsg(null), 5000)
+        }}
+      />
     </div>
   )
 }

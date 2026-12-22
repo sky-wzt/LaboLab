@@ -14,4 +14,13 @@ contextBridge.exposeInMainWorld('labolabDesktop', {
       return () => ipcRenderer.removeListener('updater:status', listener)
     },
   },
+  bluetooth: {
+    onDevices: (cb) => {
+      const listener = (_event, devices) => cb(devices)
+      ipcRenderer.on('bluetooth:devices', listener)
+      return () => ipcRenderer.removeListener('bluetooth:devices', listener)
+    },
+    select: (deviceId) => ipcRenderer.invoke('bluetooth:select', deviceId),
+    cancel: () => ipcRenderer.invoke('bluetooth:cancel'),
+  },
 })

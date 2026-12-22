@@ -13,7 +13,7 @@ from app.config import APP_VERSION, get_frontend_dist_dir
 from app.db.seeds import seed_builtin_workouts
 from app.deps import get_db
 from app.engine.watchdog_svc import InboxWatcher
-from app.routers import activities, calendar, fitness, geo, integrations, overview, settings
+from app.routers import activities, calendar, fitness, garage, geo, integrations, overview, settings, toolbox
 
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(name)s: %(message)s")
 
@@ -50,6 +50,8 @@ def create_app() -> FastAPI:
     app.include_router(calendar.router)
     app.include_router(fitness.router)
     app.include_router(geo.router)
+    app.include_router(garage.router)
+    app.include_router(toolbox.router)
     app.include_router(integrations.router)
     app.include_router(settings.router)
 

@@ -270,3 +270,223 @@ def test_morton_eftp_min_duration_and_persistence(client: TestClient):
     assert s_default["eftp_detail"]["min_duration_sec"] == 300
     s_override = client.get("/api/fitness/summary?eftp_min_duration=480").json()
     assert s_override["eftp_detail"]["min_duration_sec"] == 480
+
+
+def test_cycling_subtypes_and_reclassify(client: TestClient):
+    from app.engine.fit_parser import classify_activity_type
+
+    assert classify_activity_type(raw_sport="cycling", sub_sport="road", has_gps=True) == ("cycling", "road_cycling")
+    assert classify_activity_type(raw_sport="cycling", sub_sport="mountain", has_gps=True) == ("cycling", "mountain_biking")
+    assert classify_activity_type(raw_sport="cycling", sub_sport="gravel_cycling", has_gps=True) == ("cycling", "gravel_cycling")
+    assert classify_activity_type(raw_sport="cycling", sub_sport="indoor_cycling", has_gps=False) == ("cycling", "indoor_trainer")
+    assert classify_activity_type(raw_sport="VirtualRide", device_name="Zwift", has_gps=True) == ("cycling", "virtual_ride")
+    assert classify_activity_type(raw_sport="Ride", title="周一通勤上班", has_gps=True, is_commute=True) == ("cycling", "commute_cycling")
+    assert classify_activity_type(raw_sport="Ride", title="林道山地越野", has_gps=True) == ("cycling", "mountain_biking")
+    assert classify_activity_type(raw_sport="EBikeRide", has_gps=True) == ("cycling", "ebike_ride")
+
+    start_dt = datetime(2026, 6, 1, 7, 0, 0, tzinfo=timezone.utc)
+    fit_bytes = _make_synthetic_fit(start_dt, duration_sec=240)
+    up = client.post("/api/activities/upload", files=[("files", ("sub_test.fit", fit_bytes, "application/octet-stream"))])
+    assert up.status_code == 200
+    act_id = up.json()["results"][0]["activity_id"]
+
+    # Manual PATCH subtype + filter + facets
+    p = client.patch(f"/api/activities/{act_id}", json={"activity_type": "mountain_biking"})
+    assert p.status_code == 200
+
+    res = client.get("/api/activities?activity_type=mountain_biking").json()
+    assert len(res["activities"]) == 1
+    assert res["activities"][0]["activity_type"] == "mountain_biking"
+    assert res["activities"][0]["sport_type"] == "cycling"
+    assert any(f["value"] == "mountain_biking" and f["count"] == 1 for f in res["facets"]["activity_types"])
+
+    # Reclassify endpoint should succeed cleanly
+    rc = client.post("/api/activities/reclassify")
+    assert rc.status_code == 200
+    assert rc.json()["total"] == 1
+
+
+def test_dual_source_fusion_merge_unmerge_and_batch(client: TestClient):
+    # Upload two overlapping activities 90 seconds apart (FIT with power + GPX with HR)
+    t0 = datetime(2026, 7, 1, 7, 0, 0, tzinfo=timezone.utc)
+    fit_bytes = _make_synthetic_fit(t0, duration_sec=240)
+    gpx_bytes = _make_synthetic_gpx(t0 + timedelta(seconds=90), duration_sec=240)
+
+    r_fit = client.post("/api/activities/upload", files=[("files", ("bike_comp.fit", fit_bytes, "application/octet-stream"))])
+    r_gpx = client.post("/api/activities/upload", files=[("files", ("watch_rec.gpx", gpx_bytes, "application/gpx+xml"))])
+    id_a = r_fit.json()["results"][0]["activity_id"]
+    id_b = r_gpx.json()["results"][0]["activity_id"]
+
+    # Detect overlap pair
+    ov = client.get("/api/activities/overlaps").json()
+    assert ov["count"] == 1
+    pair = ov["pairs"][0]
+    assert {pair["activity_a"]["id"], pair["activity_b"]["id"]} == {id_a, id_b}
+    assert pair["recommended"]["power_source"] == id_a
+
+    # Merge single pair
+    mg = client.post(
+        "/api/activities/merge",
+        json={
+            "activity_a_id": id_a,
+            "activity_b_id": id_b,
+            "power_source": id_a,
+            "hr_source": id_b,
+            "title": "合肥市 融合骑行",
+            "activity_type": "road_cycling",
+        },
+    )
+    assert mg.status_code == 200
+    fused_id = mg.json()["activity_id"]
+
+    # Active list should now have only 1 fused activity and 0 overlaps
+    lst = client.get("/api/activities").json()
+    assert len(lst["activities"]) == 1
+    assert lst["activities"][0]["id"] == fused_id
+    assert lst["activities"][0]["title"] == "合肥市 融合骑行"
+    assert lst["overlap_alerts"] == []
+
+    # Fused detail should have merged_from metadata and fused streams
+    det = client.get(f"/api/activities/{fused_id}").json()
+    assert det["merged_from"]["source_ids"] == [id_a, id_b]
+    assert det["avg_power"] is not None and det["avg_power"] > 150
+
+    # Re-uploading original FIT should still be deduplicated (ingest_status='merged')
+    dup = client.post("/api/activities/upload", files=[("files", ("bike_comp_again.fit", fit_bytes, "application/octet-stream"))])
+    assert dup.json()["results"][0]["status"] == "duplicate"
+
+    # Unmerge should reversibly restore both original activities
+    unm = client.post(f"/api/activities/{fused_id}/unmerge")
+    assert unm.status_code == 200
+    assert set(unm.json()["restored_ids"]) == {id_a, id_b}
+    assert client.get("/api/activities/overlaps").json()["count"] == 1
+
+    # Batch smart merge should merge the restored pair in one click
+    bm = client.post("/api/activities/merge-batch", json={})
+    assert bm.status_code == 200
+    assert bm.json()["merged_count"] == 1
+    assert client.get("/api/activities/overlaps").json()["count"] == 0
+
+
+def test_record_trainer_session(client: TestClient):
+    samples = [
+        {
+            "elapsed_sec": i,
+            "power": 210.0 + (i % 10),
+            "heart_rate": 148.0 + (i % 5),
+            "cadence": 88.0,
+            "speed_mps": 9.2,
+            "distance_m": i * 9.2,
+        }
+        for i in range(60)
+    ]
+    r = client.post(
+        "/api/activities/record-trainer",
+        json={
+            "title": "Wahoo ERG 实测",
+            "device_name": "KICKR CORE + TICKR",
+            "activity_type": "indoor_trainer",
+            "samples": samples,
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "saved"
+    assert body["normalized_power"] > 200
+    assert body["avg_hr"] >= 148
+    det = client.get(f"/api/activities/{body['activity_id']}").json()
+    assert det["activity_type"] == "indoor_trainer"
+    assert det["sport_type"] == "cycling"
+
+
+def test_garage_bikes_wear_and_replace(client: TestClient):
+    # First call auto-seeds default road bike with 10 exploded slots
+    g = client.get("/api/garage/bikes").json()
+    assert len(g["bikes"]) == 1
+    bike = g["bikes"][0]
+    assert len(bike["components"]) == 10
+    chain = next(c for c in bike["components"] if c["slot_name"] == "chain")
+
+    # Add historical offset & verify wear percentage calculation
+    p = client.patch(
+        f"/api/garage/components/{chain['id']}",
+        json={"brand_model": "Shimano Dura-Ace CN-M9100", "initial_offset": 2700.0, "threshold_value": 3000.0},
+    )
+    assert p.status_code == 200
+    g2 = client.get("/api/garage/bikes").json()
+    chain2 = next(c for c in g2["bikes"][0]["components"] if c["slot_name"] == "chain")
+    assert chain2["used_km"] >= 2700.0
+    assert chain2["wear_pct"] >= 90.0
+    assert chain2["health"] == "critical"
+
+    # Replace chain -> old retired, new starts at 0 km
+    rep = client.post(
+        f"/api/garage/components/{chain['id']}/replace",
+        json={"brand_model": "KMC DLC12", "threshold_value": 3500.0},
+    )
+    assert rep.status_code == 200
+    g3 = client.get("/api/garage/bikes").json()
+    assert len(g3["bikes"][0]["retired_components"]) == 1
+    chain3 = next(c for c in g3["bikes"][0]["components"] if c["slot_name"] == "chain")
+    assert chain3["brand_model"] == "KMC DLC12"
+    assert chain3["used_km"] == 0.0
+
+
+def test_toolbox_fit_doctor(client: TestClient):
+    start_dt = datetime(2026, 8, 1, 6, 30, 0, tzinfo=timezone.utc)
+    fit_bytes = _make_synthetic_fit(start_dt, duration_sec=180)
+    r = client.post(
+        "/api/toolbox/fit-doctor",
+        files=[("file", ("doctor_test.fit", fit_bytes, "application/octet-stream"))],
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["crc_ok"] is True
+    assert body["resampled_1hz_count"] >= 180
+    assert body["coverage"]["power"] > 90.0
+    assert len(body["issues"]) >= 1
+
+
+def test_toolbox_route_combine(client: TestClient):
+    t1 = datetime(2026, 8, 2, 7, 0, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 8, 2, 9, 0, 0, tzinfo=timezone.utc)
+    gpx1 = _make_synthetic_gpx(t1, duration_sec=120)
+    gpx2 = _make_synthetic_gpx(t2, duration_sec=120)
+
+    # 1. Preview
+    r_prev = client.post(
+        "/api/toolbox/route-combine",
+        files=[
+            ("files", ("part1.gpx", gpx1, "application/gpx+xml")),
+            ("files", ("part2.gpx", gpx2, "application/gpx+xml")),
+        ],
+        data={"title": "环巢湖拼接路线", "mode": "stitch_continuous", "action": "preview"},
+    )
+    assert r_prev.status_code == 200
+    prev = r_prev.json()
+    assert prev["segment_count"] == 2
+    assert prev["summary"]["duration_sec"] >= 230
+
+    # 2. Export Strava GPX
+    r_gpx = client.post(
+        "/api/toolbox/route-combine",
+        files=[
+            ("files", ("part1.gpx", gpx1, "application/gpx+xml")),
+            ("files", ("part2.gpx", gpx2, "application/gpx+xml")),
+        ],
+        data={"title": "环巢湖拼接路线", "mode": "stitch_continuous", "action": "export_gpx"},
+    )
+    assert r_gpx.status_code == 200
+    assert b"<gpx" in r_gpx.content and b"<trkpt" in r_gpx.content
+
+    # 3. Direct Ingest into Labolab
+    r_ing = client.post(
+        "/api/toolbox/route-combine",
+        files=[
+            ("files", ("part1.gpx", gpx1, "application/gpx+xml")),
+            ("files", ("part2.gpx", gpx2, "application/gpx+xml")),
+        ],
+        data={"title": "环巢湖拼接路线", "mode": "stitch_continuous", "action": "ingest"},
+    )
+    assert r_ing.status_code == 200
+    assert r_ing.json()["status"] == "ingested"

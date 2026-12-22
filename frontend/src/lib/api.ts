@@ -44,11 +44,19 @@ export interface ActivitySummary {
   ftp_snapshot: number | null
   weight_snapshot: number | null
   bike_name?: string | null
+  merged_from_json?: string | null
   linked_calendar_id?: number | null
   linked_planned_tss?: number | null
 }
 
 export interface ActivityDetail extends ActivitySummary {
+  merged_from?: {
+    source_ids: number[]
+    primary_id: number
+    channels: Record<string, number>
+    sources: Array<{ id: number; title: string; device: string }>
+    merged_at: string
+  } | null
   simplified_polyline: [number, number][]
   mmp: Record<string, number>
   zones: { power: number[]; hr: number[] }
@@ -130,13 +138,58 @@ export interface WeeklyRollup {
   ramp_warning: boolean
 }
 
+export interface GarageComponent {
+  id: number
+  bike_id: number
+  slot_name: string
+  brand_model: string
+  track_mode: 'distance' | 'hours'
+  threshold_value: number
+  initial_offset: number
+  status: 'active' | 'retired'
+  installed_date: string
+  retired_date: string | null
+  notes: string | null
+  used_km: number
+  used_hours: number
+  used_value: number
+  remaining_value: number
+  wear_pct: number
+  health: 'good' | 'warn' | 'critical'
+  ride_count: number
+}
+
+export interface GarageBike {
+  id: number
+  name: string
+  bike_type: string
+  weight_kg: number
+  is_default: number
+  is_retired: number
+  initial_distance_m: number
+  total_distance_km: number
+  total_hours: number
+  ride_count: number
+  warn_count: number
+  critical_count: number
+  components: GarageComponent[]
+  retired_components: GarageComponent[]
+}
+
 export const api = {
   getOverview: (period = 'week', sportScope = 'cycling') =>
     request<any>(`/api/overview/summary?period=${period}&sport_scope=${sportScope}`),
 
-  listActivities: (params?: { sport_type?: string; year?: string; device?: string; search?: string }) => {
+  listActivities: (params?: {
+    sport_type?: string
+    activity_type?: string
+    year?: string
+    device?: string
+    search?: string
+  }) => {
     const q = new URLSearchParams()
     if (params?.sport_type) q.set('sport_type', params.sport_type)
+    if (params?.activity_type) q.set('activity_type', params.activity_type)
     if (params?.year) q.set('year', params.year)
     if (params?.device) q.set('device', params.device)
     if (params?.search) q.set('search', params.search)
@@ -147,9 +200,144 @@ export const api = {
         years: Array<{ value: string; count: number }>
         devices: Array<{ value: string; count: number }>
         sport_types: Array<{ value: string; count: number }>
+        activity_types: Array<{ value: string; count: number }>
       }
     }>(`/api/activities?${q.toString()}`)
   },
+
+  reclassifyActivities: () =>
+    request<{ status: string; total: number; updated: number; breakdown: Record<string, number> }>(
+      '/api/activities/reclassify',
+      { method: 'POST' }
+    ),
+
+  getOverlapPairs: (windowMin?: number) =>
+    request<{
+      count: number
+      window_min: number
+      pairs: Array<{
+        pair_key: string
+        diff_sec: number
+        activity_a: {
+          id: number
+          title: string
+          device_name: string
+          sport_type: string
+          activity_type: string
+          start_time: string
+          moving_time_sec: number
+          distance_m: number
+          elevation_gain_m: number
+          avg_power: number | null
+          normalized_power: number | null
+          avg_hr: number | null
+          avg_cadence: number | null
+          tss: number | null
+          has_gps: boolean
+          has_power: boolean
+          has_hr: boolean
+          has_cadence: boolean
+          has_parquet: boolean
+        }
+        activity_b: {
+          id: number
+          title: string
+          device_name: string
+          sport_type: string
+          activity_type: string
+          start_time: string
+          moving_time_sec: number
+          distance_m: number
+          elevation_gain_m: number
+          avg_power: number | null
+          normalized_power: number | null
+          avg_hr: number | null
+          avg_cadence: number | null
+          tss: number | null
+          has_gps: boolean
+          has_power: boolean
+          has_hr: boolean
+          has_cadence: boolean
+          has_parquet: boolean
+        }
+        recommended: {
+          primary_id: number
+          gps_source: number
+          power_source: number
+          hr_source: number
+          cadence_source: number
+          altitude_source: number
+          title: string
+          activity_type: string
+        }
+      }>
+    }>(`/api/activities/overlaps${windowMin ? `?window_min=${windowMin}` : ''}`),
+
+  mergeActivities: (body: {
+    activity_a_id: number
+    activity_b_id: number
+    primary_id?: number
+    gps_source?: number
+    power_source?: number
+    hr_source?: number
+    cadence_source?: number
+    altitude_source?: number
+    title?: string
+    activity_type?: string
+  }) =>
+    request<{ status: string; activity_id: number; title: string; source_ids: number[]; device_name: string }>(
+      '/api/activities/merge',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }
+    ),
+
+  batchMergeActivities: (body?: { pairs?: number[][]; window_min?: number }) =>
+    request<{
+      status: string
+      merged_count: number
+      skipped_count: number
+      merged_activity_ids: number[]
+      errors: string[]
+    }>('/api/activities/merge-batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    }),
+
+  unmergeActivity: (id: number) =>
+    request<{ status: string; restored_ids: number[] }>(`/api/activities/${id}/unmerge`, {
+      method: 'POST',
+    }),
+
+  recordTrainerSession: (body: {
+    title?: string
+    device_name?: string
+    activity_type?: string
+    start_time?: string
+    samples: Array<{
+      elapsed_sec: number
+      power?: number | null
+      heart_rate?: number | null
+      cadence?: number | null
+      speed_mps?: number | null
+      distance_m?: number | null
+    }>
+  }) =>
+    request<{
+      status: string
+      activity_id: number
+      title: string
+      tss: number | null
+      normalized_power: number | null
+      avg_hr: number | null
+    }>('/api/activities/record-trainer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
 
   uploadActivities: async (files: File[], forceGcj02?: boolean) => {
     const fd = new FormData()
@@ -191,6 +379,89 @@ export const api = {
   getAnnualReport: (year: number) =>
     request<any>(`/api/geo/annual-report?year=${year}`),
 
+  // 07 · Garage
+  listGarageBikes: () => request<{ bikes: GarageBike[] }>('/api/garage/bikes'),
+
+  createGarageBike: (body: {
+    name: string
+    bike_type?: string
+    weight_kg?: number
+    is_default?: boolean
+    initial_distance_km?: number
+    seed_default_components?: boolean
+  }) =>
+    request<GarageBike>('/api/garage/bikes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+
+  patchGarageBike: (
+    bikeId: number,
+    body: { name?: string; weight_kg?: number; is_default?: boolean; initial_distance_km?: number }
+  ) =>
+    request<GarageBike>(`/api/garage/bikes/${bikeId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+
+  patchGarageComponent: (
+    compId: number,
+    body: {
+      brand_model?: string
+      threshold_value?: number
+      initial_offset?: number
+      installed_date?: string
+      notes?: string
+    }
+  ) =>
+    request<any>(`/api/garage/components/${compId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+
+  replaceGarageComponent: (
+    compId: number,
+    body: { brand_model?: string; threshold_value?: number; installed_date?: string; notes?: string }
+  ) =>
+    request<any>(`/api/garage/components/${compId}/replace`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+
+  // 08 · Toolbox FIT Doctor & Route Combiner
+  inspectFitFile: async (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<any>('/api/toolbox/fit-doctor', {
+      method: 'POST',
+      body: fd,
+    })
+  },
+
+  combineRoutes: async (
+    files: File[],
+    opts: { title: string; mode: 'stitch_continuous' | 'preserve_time'; action: 'preview' | 'export_gpx' | 'ingest' }
+  ) => {
+    const fd = new FormData()
+    files.forEach((f) => fd.append('files', f))
+    fd.append('title', opts.title)
+    fd.append('mode', opts.mode)
+    fd.append('action', opts.action)
+    if (opts.action === 'export_gpx') {
+      const res = await fetch('/api/toolbox/route-combine', { method: 'POST', body: fd })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(err.detail || `HTTP ${res.status}`)
+      }
+      return res.blob()
+    }
+    return request<any>('/api/toolbox/route-combine', { method: 'POST', body: fd })
+  },
+
   toggleGcj02: (id: number, coordMode: 'wgs84' | 'gcj02_to_wgs84' | 'wgs84_to_gcj02') =>
     request<any>(`/api/activities/${id}/gcj02`, {
       method: 'POST',
@@ -198,7 +469,7 @@ export const api = {
       body: JSON.stringify({ coord_mode: coordMode }),
     }),
 
-  patchActivity: (id: number, body: { title?: string }) =>
+  patchActivity: (id: number, body: { title?: string; activity_type?: string; gear_bike_id?: number }) =>
     request<any>(`/api/activities/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },

@@ -15,6 +15,7 @@ try {
 let mainWindow = null
 let backendProc = null
 let backendPort = 8765
+let pendingBluetoothCallback = null
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
@@ -149,6 +150,32 @@ ipcMain.handle('updater:install', () => {
   autoUpdater.quitAndInstall(false, true)
 })
 
+ipcMain.handle('bluetooth:select', (_event, deviceId) => {
+  if (pendingBluetoothCallback) {
+    const cb = pendingBluetoothCallback
+    pendingBluetoothCallback = null
+    try {
+      cb(deviceId || '')
+    } catch {
+      // ignore
+    }
+  }
+  return { ok: true }
+})
+
+ipcMain.handle('bluetooth:cancel', () => {
+  if (pendingBluetoothCallback) {
+    const cb = pendingBluetoothCallback
+    pendingBluetoothCallback = null
+    try {
+      cb('')
+    } catch {
+      // ignore
+    }
+  }
+  return { ok: true }
+})
+
 function findFreePort(preferred = 8765) {
   return new Promise((resolve) => {
     const server = net.createServer()
@@ -250,7 +277,7 @@ async function createWindow() {
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: '#f7f7fa',
+      color: '#00000000',
       symbolColor: '#3f3f46',
       height: 32,
     },
@@ -271,8 +298,13 @@ async function createWindow() {
 
   mainWindow.webContents.on('select-bluetooth-device', (event, deviceList, callback) => {
     event.preventDefault()
-    if (deviceList && deviceList.length > 0) {
-      callback(deviceList[0].deviceId)
+    pendingBluetoothCallback = callback
+    const cleanList = (deviceList || []).map((d) => ({
+      deviceId: d.deviceId,
+      deviceName: d.deviceName || '未知蓝牙设备',
+    }))
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('bluetooth:devices', cleanList)
     }
   })
 

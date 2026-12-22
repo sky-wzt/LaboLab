@@ -6,6 +6,18 @@ export interface ReleaseNoteEntry {
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
   {
+    version: '0.1.8',
+    date: '2026-12-22',
+    highlights: [
+      '06 · Trainer 智能骑行台蓝牙控台上线：支持 Web Bluetooth 直连心率带 (HRS)、智能骑行台 (FTMS：ERG/阻力/坡度) 与功率计/踏频器 (CPS/CSC)，内置桌面端蓝牙设备选择器、PowerMatch、Wahoo 风格纯数据驾驶舱与练完一键入库',
+      '07 · Garage 立体公路车拆解车库上线：10 大核心部件 3D 视差爆炸图（一键拆解/滑块控制）、实时磨损热力预警、按装车日期动态聚合里程与工时、一键更换新件并归档旧件历史',
+      '08 · Toolbox 骑行工具箱上线：内置齿比速度矩阵、Silca 级胎压推荐、爬坡功率模拟器、碳水与补给规划、GOTOES/gpx.studio 风格多段路线整合拼接（支持地图预览/导出 Strava GPX/直接入库）与 FIT 文件底层诊断体检',
+      'Data 双源智能融合引擎提前上线：1Hz 时间戳精准对齐融合、5 传感器通道自定义、逐组融合工作台、一键智能合并全部重叠双录活动，且支持 100% 可逆撤销融合',
+      '骑行细分类型体系：支持自动识别与筛选公路 / 山地 / 砾石 / 骑行台 / 虚拟 / TT铁三 / 通勤 / 电助力 / 户外 9 种骑行类型，支持历史一键识别与单场手动修改',
+      '品牌与桌面体验升级：修复 Win11 透明标题栏覆盖层白块问题，焕新浅色 Mica 放大版自行车元素手切艺术字 LABOLAB 开机动画、白底黑身 Logo 及无框侧栏品牌区',
+    ],
+  },
+  {
     version: '0.1.7',
     date: '2026-12-20',
     highlights: [

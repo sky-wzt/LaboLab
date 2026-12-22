@@ -374,13 +374,13 @@ html.theme-strava-light option {
   color: #18181b !important;
 }
 
-/* Preserve Boot Splash Dark Mica Canvas */
+/* Light Mica Boot Splash Canvas (matches Strava Light & Win11 titleBarOverlay) */
 html.theme-strava-light .labo-mica-dark {
   background:
-    radial-gradient(circle at 14% 12%, rgba(56, 66, 82, 0.34) 0%, transparent 48%),
-    radial-gradient(circle at 88% 85%, rgba(36, 40, 50, 0.42) 0%, transparent 52%),
-    linear-gradient(145deg, #111317 0%, #090a0d 100%) !important;
+    radial-gradient(circle at 14% 12%, rgba(252, 76, 2, 0.08) 0%, transparent 46%),
+    radial-gradient(circle at 86% 84%, rgba(148, 163, 184, 0.16) 0%, transparent 50%),
+    linear-gradient(145deg, #ffffff 0%, #f4f5f8 100%) !important;
 }
-html.theme-strava-light .labo-mica-dark .text-\[\#F4F6F9\] {
-  color: #f4f6f9 !important;
+html.theme-strava-light .labo-mica-dark .text-\[\#18181B\] {
+  color: #18181b !important;
 }

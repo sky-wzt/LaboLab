@@ -11,8 +11,15 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
 from app.deps import get_db
-from app.engine.ingest import ingest_file, toggle_activity_gcj02
-from app.engine.metrics import MMP_DURATIONS, compute_np, detect_intervals, lttb_indices
+from app.engine.fit_parser import CYCLING_SUBTYPES, classify_activity_type, extract_fit_sport_meta
+from app.engine.fusion import (
+    batch_merge_overlaps,
+    detect_overlap_pairs,
+    merge_activity_pair,
+    unmerge_activity,
+)
+from app.engine.ingest import _write_parquet, auto_pair_calendar, ingest_file, toggle_activity_gcj02
+from app.engine.metrics import MMP_DURATIONS, compute_np, detect_intervals, lttb_indices, summarize_activity
 
 router = APIRouter(prefix="/api/activities", tags=["activities"])
 
@@ -26,6 +33,41 @@ class ActivityPatch(BaseModel):
 class GcjToggleRequest(BaseModel):
     coord_corrected: bool | None = None
     coord_mode: str | None = None
+
+
+class MergeActivityRequest(BaseModel):
+    activity_a_id: int
+    activity_b_id: int
+    primary_id: int | None = None
+    gps_source: int | None = None
+    power_source: int | None = None
+    hr_source: int | None = None
+    cadence_source: int | None = None
+    altitude_source: int | None = None
+    title: str | None = None
+    activity_type: str | None = None
+
+
+class BatchMergeRequest(BaseModel):
+    pairs: list[list[int]] | None = None
+    window_min: int | None = None
+
+
+class TrainerSample(BaseModel):
+    elapsed_sec: int
+    power: float | None = None
+    heart_rate: float | None = None
+    cadence: float | None = None
+    speed_mps: float | None = None
+    distance_m: float | None = None
+
+
+class TrainerRecordRequest(BaseModel):
+    title: str | None = None
+    device_name: str | None = None
+    activity_type: str = "indoor_trainer"
+    start_time: str | None = None
+    samples: list[TrainerSample]
 
 
 def _clean_list(arr: np.ndarray, ndigits: int = 2) -> list[float | None]:
@@ -158,6 +200,15 @@ def list_activities(
             ORDER BY cnt DESC, st ASC
             """
         ).fetchall()
+        activity_type_rows = conn.execute(
+            """
+            SELECT COALESCE(NULLIF(TRIM(activity_type), ''), 'outdoor_cycling') AS at, COUNT(*) AS cnt
+            FROM activities
+            WHERE record_status = 'active'
+            GROUP BY at
+            ORDER BY cnt DESC, at ASC
+            """
+        ).fetchall()
 
     items = []
     for r in rows:
@@ -175,7 +226,250 @@ def list_activities(
             "years": [{"value": r["y"], "count": r["cnt"]} for r in year_rows if r["y"]],
             "devices": [{"value": r["dev"], "count": r["cnt"]} for r in device_rows],
             "sport_types": [{"value": r["st"], "count": r["cnt"]} for r in sport_rows],
+            "activity_types": [{"value": r["at"], "count": r["cnt"]} for r in activity_type_rows],
         },
+    }
+
+
+@router.post("/reclassify")
+def reclassify_activities():
+    """Re-inspect archived FIT headers, titles, devices, and GPS presence to classify cycling subtypes."""
+    db = get_db()
+    updated = 0
+    breakdown: dict[str, int] = {}
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, title, sport_type, activity_type, device_name, raw_file_path, start_lat, start_lng
+            FROM activities
+            WHERE record_status = 'active'
+            """
+        ).fetchall()
+        for r in rows:
+            raw_sport = r["sport_type"] or ""
+            sub_sport = ""
+            sport_name = ""
+            dev = r["device_name"] or ""
+            raw_path_str = r["raw_file_path"] or ""
+            if raw_path_str and raw_path_str.lower().endswith(".fit"):
+                fp = Path(raw_path_str)
+                if fp.exists():
+                    try:
+                        meta = extract_fit_sport_meta(fp)
+                        if meta["raw_sport"]:
+                            raw_sport = meta["raw_sport"]
+                        sub_sport = meta["sub_sport"]
+                        sport_name = meta["sport_name"]
+                        if not dev and meta["device_name"]:
+                            dev = meta["device_name"]
+                    except Exception:
+                        pass
+            has_gps = r["start_lat"] is not None and r["start_lng"] is not None
+            is_trainer = (r["activity_type"] or "") in ("indoor_trainer", "indoor_cycling")
+            new_sport, new_act = classify_activity_type(
+                raw_sport=raw_sport,
+                sub_sport=sub_sport,
+                sport_name=sport_name,
+                title=r["title"] or "",
+                device_name=dev,
+                has_gps=has_gps,
+                is_trainer=is_trainer,
+            )
+            breakdown[new_act] = breakdown.get(new_act, 0) + 1
+            if new_sport != r["sport_type"] or new_act != r["activity_type"]:
+                conn.execute(
+                    "UPDATE activities SET sport_type = ?, activity_type = ? WHERE id = ?",
+                    (new_sport, new_act, r["id"]),
+                )
+                updated += 1
+
+    return {
+        "status": "ok",
+        "total": len(rows),
+        "updated": updated,
+        "breakdown": breakdown,
+    }
+
+
+@router.get("/overlaps")
+def get_overlap_pairs(window_min: int | None = Query(default=None, ge=1, le=60)):
+    """Return all detected dual-recorded overlapping activity pairs with smart fusion recommendations."""
+    db = get_db()
+    pairs = detect_overlap_pairs(db, window_min=window_min)
+    return {
+        "count": len(pairs),
+        "window_min": window_min or int(db.get_setting("merge_window_minutes", "10") or "10"),
+        "pairs": pairs,
+    }
+
+
+@router.post("/merge")
+def merge_activities_endpoint(payload: MergeActivityRequest):
+    """Fuse a pair of overlapping activities into one 1Hz merged activity."""
+    db = get_db()
+    try:
+        return merge_activity_pair(
+            db,
+            activity_a_id=payload.activity_a_id,
+            activity_b_id=payload.activity_b_id,
+            primary_id=payload.primary_id,
+            gps_source=payload.gps_source,
+            power_source=payload.power_source,
+            hr_source=payload.hr_source,
+            cadence_source=payload.cadence_source,
+            altitude_source=payload.altitude_source,
+            title=payload.title,
+            activity_type=payload.activity_type,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/merge-batch")
+def batch_merge_activities_endpoint(payload: BatchMergeRequest | None = None):
+    """One-click batch smart merge for all (or selected) overlapping pairs."""
+    db = get_db()
+    pair_tuples: list[tuple[int, int]] | None = None
+    win: int | None = None
+    if payload is not None:
+        win = payload.window_min
+        if payload.pairs is not None:
+            pair_tuples = [(int(p[0]), int(p[1])) for p in payload.pairs if len(p) == 2]
+    return batch_merge_overlaps(db, pairs=pair_tuples, window_min=win)
+
+
+@router.post("/record-trainer")
+def record_trainer_session(payload: TrainerRecordRequest):
+    """Save a live Web Bluetooth indoor trainer recording directly into Labolab as a 1Hz Parquet activity."""
+    import hashlib
+    from datetime import datetime, timezone
+    import pandas as pd
+
+    if not payload.samples or len(payload.samples) < 5:
+        raise HTTPException(status_code=400, detail="训练记录时间过短（至少需要 5 秒有效采样）")
+
+    db = get_db()
+    if payload.start_time:
+        try:
+            start_dt = datetime.fromisoformat(payload.start_time.replace("Z", "+00:00"))
+            if start_dt.tzinfo is not None:
+                start_dt = start_dt.astimezone(timezone.utc).replace(tzinfo=None)
+        except ValueError:
+            start_dt = datetime.now()
+    else:
+        start_dt = datetime.now()
+
+    t0 = int(start_dt.replace(tzinfo=timezone.utc).timestamp())
+    rows = []
+    cum_dist = 0.0
+    for s in payload.samples:
+        spd = float(s.speed_mps) if s.speed_mps is not None else np.nan
+        if s.distance_m is not None:
+            cum_dist = float(s.distance_m)
+        elif not np.isnan(spd) and spd > 0:
+            cum_dist += spd
+        rows.append(
+            {
+                "timestamp": t0 + int(s.elapsed_sec),
+                "elapsed_sec": int(s.elapsed_sec),
+                "lat": np.nan,
+                "lng": np.nan,
+                "altitude": np.nan,
+                "distance": cum_dist,
+                "speed": spd,
+                "power": float(s.power) if s.power is not None else np.nan,
+                "heart_rate": float(s.heart_rate) if s.heart_rate is not None else np.nan,
+                "cadence": float(s.cadence) if s.cadence is not None else np.nan,
+                "lr_balance": np.nan,
+                "temperature": np.nan,
+            }
+        )
+
+    df = pd.DataFrame(rows).sort_values("elapsed_sec").drop_duplicates(subset=["elapsed_sec"], keep="last").reset_index(drop=True)
+    profile = db.get_effective_profile(start_dt.date())
+    summary = summarize_activity(df, profile, sport_type="cycling")
+
+    title = (payload.title or "").strip() or f"骑行台训练 {start_dt.strftime('%m-%d %H:%M')}"
+    device_name = (payload.device_name or "").strip() or "LABOLAB BLE Trainer"
+    act_type = payload.activity_type if payload.activity_type in CYCLING_SUBTYPES else "indoor_trainer"
+    file_hash = hashlib.sha256(
+        f"trainer:{start_dt.isoformat()}:{len(df)}:{summary['moving_time_sec']}:{summary['avg_power']}".encode("utf-8")
+    ).hexdigest()
+
+    with db.connect() as conn:
+        bike_row = conn.execute(
+            "SELECT id FROM bikes WHERE is_retired = 0 ORDER BY is_default DESC, id ASC LIMIT 1"
+        ).fetchone()
+        bike_id = bike_row["id"] if bike_row else None
+
+        cur = conn.execute(
+            """
+            INSERT INTO activities (
+                file_hash, raw_file_path, parquet_file_path, title,
+                sport_type, activity_type, record_status, device_name, coord_corrected, coord_mode,
+                start_time, elapsed_time_sec, moving_time_sec, distance_m,
+                elevation_gain_m, elevation_loss_m, avg_speed_mps, max_speed_mps,
+                avg_power, normalized_power, max_power, intensity_factor, tss, tss_source,
+                variability_index, efficiency_factor, aerobic_decoupling_pct,
+                avg_hr, max_hr, avg_cadence, calories_kj, ftp_snapshot, weight_snapshot,
+                gear_bike_id, mmp_json, zones_json
+            ) VALUES (
+                ?, '', '', ?,
+                'cycling', ?, 'active', ?, 0, 'wgs84',
+                ?, ?, ?, ?,
+                0, 0, ?, ?,
+                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?,
+                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?
+            )
+            """,
+            (
+                file_hash,
+                title,
+                act_type,
+                device_name,
+                start_dt.strftime("%Y-%m-%d %H:%M:%S"),
+                summary["elapsed_time_sec"],
+                summary["moving_time_sec"],
+                summary["distance_m"],
+                summary["avg_speed_mps"],
+                summary["max_speed_mps"],
+                summary["avg_power"],
+                summary["normalized_power"],
+                summary["max_power"],
+                summary["intensity_factor"],
+                summary["tss"],
+                summary["tss_source"],
+                summary["variability_index"],
+                summary["efficiency_factor"],
+                summary["aerobic_decoupling_pct"],
+                summary["avg_hr"],
+                summary["max_hr"],
+                summary["avg_cadence"],
+                summary["calories_kj"],
+                summary["ftp_snapshot"],
+                summary["weight_snapshot"],
+                bike_id,
+                json.dumps(summary["mmp"]),
+                json.dumps(summary["zones"]),
+            ),
+        )
+        act_id = int(cur.lastrowid)
+        parquet_path = db.paths.parquet_dir / start_dt.strftime("%Y") / f"act_{act_id}.parquet"
+        _write_parquet(df, parquet_path)
+        conn.execute("UPDATE activities SET parquet_file_path = ? WHERE id = ?", (str(parquet_path), act_id))
+        auto_pair_calendar(conn, act_id, start_dt, summary["moving_time_sec"], "cycling")
+
+    return {
+        "status": "saved",
+        "activity_id": act_id,
+        "title": title,
+        "tss": summary["tss"],
+        "normalized_power": summary["normalized_power"],
+        "avg_hr": summary["avg_hr"],
     }
 
 
@@ -206,6 +500,7 @@ def get_activity(activity_id: int):
     d["mmp"] = json.loads(d["mmp_json"]) if d.get("mmp_json") else {}
     d["zones"] = json.loads(d["zones_json"]) if d.get("zones_json") else {"power": [], "hr": []}
     d["linked_steps"] = json.loads(d["linked_steps_json"]) if d.get("linked_steps_json") else None
+    d["merged_from"] = json.loads(d["merged_from_json"]) if d.get("merged_from_json") else None
     d["climbs"] = [dict(c) for c in climbs]
     return d
 
@@ -424,8 +719,19 @@ def patch_activity(activity_id: int, payload: ActivityPatch):
         updates.append("title = ?")
         params.append(payload.title.strip() or "未命名活动")
     if payload.activity_type is not None:
+        at = payload.activity_type.strip()
+        if at == "indoor_cycling":
+            at = "indoor_trainer"
         updates.append("activity_type = ?")
-        params.append(payload.activity_type)
+        params.append(at)
+        if at in CYCLING_SUBTYPES:
+            inferred_sport = "cycling"
+        elif at in ("running", "swimming", "walking", "hiking", "strength"):
+            inferred_sport = at
+        else:
+            inferred_sport = "other"
+        updates.append("sport_type = ?")
+        params.append(inferred_sport)
     if payload.gear_bike_id is not None:
         updates.append("gear_bike_id = ?")
         params.append(payload.gear_bike_id)
@@ -435,6 +741,18 @@ def patch_activity(activity_id: int, payload: ActivityPatch):
     with db.connect() as conn:
         conn.execute(f"UPDATE activities SET {', '.join(updates)} WHERE id = ?", params)
     return {"status": "ok"}
+
+
+@router.post("/{activity_id}/unmerge")
+def unmerge_activity_endpoint(activity_id: int):
+    """Reversibly split a fused activity back into its original source activities."""
+    db = get_db()
+    try:
+        return unmerge_activity(db, activity_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.delete("/{activity_id}")

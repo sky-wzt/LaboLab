@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
+import { ActivityTypeBadge } from '@/lib/activityTypes'
 import { EChartBox } from '@/components/EChartBox'
 import { RoutePosterCanvas } from './RoutePosterCanvas'
 import { CompositeRouteMap, SCHEME_PRIMARY_HEX, type CompositeRouteItem } from './CompositeRouteMap'
@@ -350,6 +351,8 @@ export function GeoPage() {
           id: rt.id,
           title: rt.title,
           date: String(rt.start_time || '').slice(0, 10),
+          sport_type: rt.sport_type,
+          activity_type: rt.activity_type,
           distance_m: rt.distance_m || 0,
           elevation_gain_m: rt.elevation_gain_m || 0,
           coord_mode: rt.coord_mode || (rt.coord_corrected ? 'gcj02_to_wgs84' : 'wgs84'),
@@ -506,8 +509,11 @@ export function GeoPage() {
                 >
                   <RouteCardThumb points={rt.points} date={rt.date} active={active} />
                   <div className="mt-2 px-0.5">
-                    <div className="truncate text-xs font-semibold text-slate-100 group-hover:text-white">
-                      {rt.title}
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="truncate text-xs font-semibold text-slate-100 group-hover:text-white">
+                        {rt.title}
+                      </div>
+                      <ActivityTypeBadge activityType={rt.activity_type} sportType={rt.sport_type} compact />
                     </div>
                     <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-slate-400">
                       <span className="text-cyan-300">{(rt.distance_m / 1000).toFixed(1)} 公里</span>

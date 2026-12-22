@@ -24,13 +24,162 @@ def _safe_float(val: Any) -> float:
         return np.nan
 
 
-def _normalize_sport(raw_sport: str | None, has_gps: bool) -> tuple[str, str]:
-    s = (raw_sport or "").lower()
-    if "run" in s:
+CYCLING_SUBTYPES = {
+    "road_cycling",
+    "mountain_biking",
+    "gravel_cycling",
+    "indoor_trainer",
+    "virtual_ride",
+    "tt_triathlon",
+    "commute_cycling",
+    "ebike_ride",
+    "outdoor_cycling",
+}
+
+VIRTUAL_PLATFORMS = (
+    "zwift",
+    "mywhoosh",
+    "rouvy",
+    "onelap",
+    "顽鹿",
+    "bkool",
+    "fulgaz",
+    "kinomap",
+    "tacx training",
+    "trainerroad",
+    "indievelo",
+    "trainingpeaks virtual",
+    "virtualride",
+    "virtual_ride",
+    "virtual ride",
+)
+
+
+def classify_activity_type(
+    raw_sport: str | None = None,
+    sub_sport: str | None = None,
+    sport_name: str | None = None,
+    title: str | None = None,
+    device_name: str | None = None,
+    has_gps: bool = True,
+    is_trainer: bool = False,
+    is_commute: bool = False,
+) -> tuple[str, str]:
+    """Classify an activity into (sport_type, activity_type) with fine-grained cycling subtypes."""
+    sp = (raw_sport or "").strip().lower()
+    sub = (sub_sport or "").strip().lower()
+    sp_name = (sport_name or "").strip().lower()
+    ttl = (title or "").strip().lower()
+    dev = (device_name or "").strip().lower()
+    combined = f"{sp} {sub} {sp_name} {ttl}"
+    combined_with_dev = f"{combined} {dev}"
+
+    # 1. Non-cycling primary sports
+    if "run" in sp or sp in ("running", "trail_running", "treadmill"):
         return "running", "running"
-    if "cycl" in s or "bik" in s or "ride" in s or s == "":
-        return "cycling", ("outdoor_cycling" if has_gps else "indoor_trainer")
-    return "other", "other"
+    if "swim" in sp:
+        return "swimming", "swimming"
+    if "hike" in sp or "hiking" in sp or "mountaineer" in sp:
+        return "hiking", "hiking"
+    if "walk" in sp:
+        return "walking", "walking"
+    if any(k in sp for k in ("strength", "weight", "fitness_equipment", "yoga", "pilates", "workout")):
+        # Note: some indoor trainers log sport=training/fitness_equipment with sub_sport=indoor_cycling
+        if not any(k in sub or k in sp_name for k in ("cycl", "bik", "spin", "ride", "骑行", "台")):
+            return "strength", "strength"
+
+    is_cycling = (
+        sp == ""
+        or any(k in sp for k in ("cycl", "bik", "ride", "velomobile", "handcycle", "mtb", "gravel"))
+        or any(k in sub for k in ("cycl", "bik", "spin", "road", "mountain", "gravel", "commut", "time_trial"))
+        or any(k in sp_name for k in ("cycl", "bik", "ride", "road", "mtb", "gravel", "骑行", "公路", "山地", "骑行台"))
+        or is_trainer
+    )
+    if not is_cycling:
+        return "other", "other"
+
+    # 2. Fine-grained cycling subtype classification (ordered by specificity)
+    # 2a. E-Bike
+    if any(k in combined for k in ("e_bike", "ebike", "e-bike", "emountain", "电助力", "助力车")):
+        return "cycling", "ebike_ride"
+
+    # 2b. Virtual Ride (Zwift / OneLap / Rouvy / MyWhoosh / VirtualRide)
+    if any(k in combined_with_dev for k in VIRTUAL_PLATFORMS) or (
+        "virtual" in sp or "virtual" in sub or "虚拟骑行" in ttl
+    ):
+        return "cycling", "virtual_ride"
+
+    # 2c. Indoor Trainer
+    if (
+        is_trainer
+        or not has_gps
+        or any(
+            k in combined
+            for k in (
+                "indoor_cycling",
+                "indoor_trainer",
+                "indoor_ride",
+                "indoor",
+                "spin",
+                "trainer",
+                "骑行台",
+                "室内骑行",
+                "室内训练",
+                "滚筒",
+                "erg",
+            )
+        )
+    ):
+        return "cycling", "indoor_trainer"
+
+    # 2d. Time Trial / Triathlon
+    if any(k in combined for k in ("time_trial", "triathlon", "tt_bike", "计时赛", "个人计时", "铁三", "铁人三项")) or (
+        sub == "tt"
+    ):
+        return "cycling", "tt_triathlon"
+
+    # 2e. Mountain Biking (MTB)
+    if any(
+        k in combined
+        for k in (
+            "mountain",
+            "mtb",
+            "downhill",
+            "enduro",
+            "xc_biking",
+            "trail",
+            "山地",
+            "越野骑行",
+            "林道",
+            "速降",
+        )
+    ):
+        return "cycling", "mountain_biking"
+
+    # 2f. Gravel / Cyclocross
+    if any(
+        k in combined
+        for k in ("gravel", "cyclocross", "unpaved", "砾石", "瓜车", "公路越野")
+    ):
+        return "cycling", "gravel_cycling"
+
+    # 2g. Commute
+    if is_commute or any(k in combined for k in ("commut", "通勤", "上班骑", "下班骑")):
+        return "cycling", "commute_cycling"
+
+    # 2h. Road Cycling (explicit road/street/generic outdoor cycling)
+    if any(k in combined for k in ("road", "street", "tarmac", "公路", "平路", "拉爆", "团练")):
+        return "cycling", "road_cycling"
+
+    # Default outdoor cycling -> road_cycling when FIT explicitly says cycling/generic with GPS,
+    # or outdoor_cycling as neutral fallback
+    if sub in ("generic", "") and sp in ("cycling", "ride", ""):
+        return "cycling", "road_cycling"
+    return "cycling", "outdoor_cycling"
+
+
+def _normalize_sport(raw_sport: str | None, has_gps: bool) -> tuple[str, str]:
+    return classify_activity_type(raw_sport=raw_sport, has_gps=has_gps)
 
 
 def _resample_to_1hz(df: pd.DataFrame) -> pd.DataFrame:
@@ -81,11 +230,57 @@ def _resample_to_1hz(df: pd.DataFrame) -> pd.DataFrame:
     return reindexed
 
 
+def extract_fit_sport_meta(file_path: Path) -> dict[str, str]:
+    """Quickly read sport / sub_sport / sport.name / device_name from a FIT file without loading all records."""
+    device_name = ""
+    raw_sport = ""
+    sub_sport = ""
+    sport_name = ""
+    with fitdecode.FitReader(str(file_path)) as fit:
+        for frame in fit:
+            if not isinstance(frame, fitdecode.FitDataMessage):
+                continue
+            if frame.name == "file_id" and not device_name:
+                man = frame.get_value("manufacturer", fallback=None)
+                prod = frame.get_value("product_name", fallback=None) or frame.get_value("garmin_product", fallback=None)
+                parts = [str(x) for x in (man, prod) if x]
+                if parts:
+                    device_name = " ".join(parts)
+            elif frame.name == "device_info" and not device_name:
+                man = frame.get_value("manufacturer", fallback=None)
+                prod = frame.get_value("product_name", fallback=None)
+                parts = [str(x) for x in (man, prod) if x]
+                if parts:
+                    device_name = " ".join(parts)
+            elif frame.name == "sport":
+                sn = str(frame.get_value("name", fallback="") or "").strip()
+                if sn:
+                    sport_name = sn
+                if not raw_sport:
+                    raw_sport = str(frame.get_value("sport", fallback="") or "")
+                if not sub_sport:
+                    sub_sport = str(frame.get_value("sub_sport", fallback="") or "")
+            elif frame.name == "session":
+                sp_val = str(frame.get_value("sport", fallback="") or "")
+                sub_val = str(frame.get_value("sub_sport", fallback="") or "")
+                if sp_val:
+                    raw_sport = sp_val
+                if sub_val:
+                    sub_sport = sub_val
+    return {
+        "device_name": device_name,
+        "raw_sport": raw_sport,
+        "sub_sport": sub_sport,
+        "sport_name": sport_name,
+    }
+
+
 def parse_fit_file(file_path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
     records: list[dict[str, Any]] = []
     device_name: str | None = None
     raw_sport: str | None = None
     sub_sport: str | None = None
+    sport_name: str | None = None
 
     with fitdecode.FitReader(str(file_path)) as fit:
         for frame in fit:
@@ -103,9 +298,17 @@ def parse_fit_file(file_path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
                 parts = [str(x) for x in (man, prod) if x]
                 if parts:
                     device_name = " ".join(parts)
+            elif frame.name == "sport":
+                sn = str(frame.get_value("name", fallback="") or "").strip()
+                if sn:
+                    sport_name = sn
+                if not raw_sport:
+                    raw_sport = str(frame.get_value("sport", fallback="") or "")
+                if not sub_sport:
+                    sub_sport = str(frame.get_value("sub_sport", fallback="") or "")
             elif frame.name == "session":
-                raw_sport = str(frame.get_value("sport", fallback="") or "")
-                sub_sport = str(frame.get_value("sub_sport", fallback="") or "")
+                raw_sport = str(frame.get_value("sport", fallback="") or "") or raw_sport
+                sub_sport = str(frame.get_value("sub_sport", fallback="") or "") or sub_sport
             elif frame.name == "record":
                 ts = frame.get_value("timestamp", fallback=None)
                 if ts is None:
@@ -154,9 +357,13 @@ def parse_fit_file(file_path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
 
     df = _resample_to_1hz(df)
     has_gps = not (df["lat"].isna().all() or df["lng"].isna().all())
-    sport_type, activity_type = _normalize_sport(raw_sport, has_gps)
-    if sub_sport and ("indoor" in sub_sport.lower() or "virtual" in sub_sport.lower()):
-        activity_type = "indoor_trainer"
+    sport_type, activity_type = classify_activity_type(
+        raw_sport=raw_sport,
+        sub_sport=sub_sport,
+        sport_name=sport_name,
+        device_name=device_name,
+        has_gps=has_gps,
+    )
 
     start_dt = datetime.fromtimestamp(int(df["timestamp"].iloc[0]), tz=timezone.utc).replace(tzinfo=None)
     return df, {
@@ -177,11 +384,14 @@ def parse_gpx_file(file_path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
 
     records: list[dict[str, Any]] = []
     title_from_gpx: str | None = None
+    gpx_type: str | None = None
 
     for elem in root.iter():
         tag = _strip(elem.tag)
         if tag == "name" and title_from_gpx is None and elem.text:
             title_from_gpx = elem.text.strip()
+        elif tag == "type" and gpx_type is None and elem.text:
+            gpx_type = elem.text.strip()
         if tag != "trkpt":
             continue
         lat = float(elem.attrib["lat"]) if "lat" in elem.attrib else np.nan
@@ -240,7 +450,12 @@ def parse_gpx_file(file_path: Path) -> tuple[pd.DataFrame, dict[str, Any]]:
 
     df = _resample_to_1hz(df)
     has_gps = not (df["lat"].isna().all() or df["lng"].isna().all())
-    sport_type, activity_type = _normalize_sport("cycling", has_gps)
+    sport_type, activity_type = classify_activity_type(
+        raw_sport=gpx_type or "cycling",
+        title=title_from_gpx,
+        device_name=creator,
+        has_gps=has_gps,
+    )
     start_dt = datetime.fromtimestamp(int(df["timestamp"].iloc[0]), tz=timezone.utc).replace(tzinfo=None)
     return df, {
         "device_name": creator,
