@@ -22,7 +22,7 @@ export interface MapStylePrefs {
 const STORAGE_KEY = 'labolab_citymap_prefs_v1'
 
 export const DEFAULT_MAP_PREFS: MapStylePrefs = {
-  mapStyle: 'city-black-gold',
+  mapStyle: 'city-parchment',
   showLabels: false,
   renderMode: 'heatmap',
   heatScheme: 'hot',

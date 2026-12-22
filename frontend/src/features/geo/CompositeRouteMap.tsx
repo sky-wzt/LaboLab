@@ -318,18 +318,23 @@ export function CompositeRouteMap({
   const initialViewRef = useRef<MapViewport | null>(initialView)
   const onViewportChangeRef = useRef(onViewportChange)
   onViewportChangeRef.current = onViewportChange
+  const onSelectRouteRef = useRef(onSelectRoute)
+  onSelectRouteRef.current = onSelectRoute
   const prevSelectedIdRef = useRef<number | null>(selectedId)
   const skipFirstFlyRef = useRef<boolean>(Boolean(initialView && selectedId !== null))
+  const lastResetSignalRef = useRef<number>(resetViewSignal)
 
   // Convert normalized WGS-84 routes to GCJ-02 for Gaode basemaps (exact road alignment)
+  const useGcj = isGcjStyle(mapStyle)
   const alignedRoutes = useMemo(() => {
-    const useGcj = isGcjStyle(mapStyle)
     if (!useGcj) return routes
     return routes.map((r) => ({
       ...r,
       points: r.points.map(([lat, lng]) => wgs84ToGcj02(lat, lng)),
     }))
-  }, [routes, mapStyle])
+  }, [routes, useGcj])
+  const alignedRoutesRef = useRef(alignedRoutes)
+  alignedRoutesRef.current = alignedRoutes
 
   const heatParamsRef = useRef({
     routes: alignedRoutes,
@@ -623,10 +628,10 @@ export function CompositeRouteMap({
         weight: isHeatmap ? 9 : isLight ? 2.6 : 2.2,
         opacity: isHeatmap ? 0.001 : hasSelection ? Math.min(0.18, opacity * 0.25) : isLight ? Math.min(0.95, opacity + 0.15) : opacity,
         smoothFactor: 0.35,
-        interactive: Boolean(onSelectRoute),
+        interactive: Boolean(onSelectRouteRef.current),
       })
-      if (onSelectRoute) {
-        line.on('click', () => onSelectRoute(r))
+      if (onSelectRouteRef.current) {
+        line.on('click', () => onSelectRouteRef.current?.(r))
         line.bindTooltip(`${r.date} · ${r.title}`, {
           sticky: true,
           direction: 'top',
@@ -649,7 +654,7 @@ export function CompositeRouteMap({
     }
 
     drawHeatmapCanvas.current()
-  }, [alignedRoutes, strokeColor, opacity, renderMode, heatScheme, heatIntensity, mapStyle, selectedId, fitAllRoutes, compact, onSelectRoute])
+  }, [alignedRoutes, strokeColor, opacity, renderMode, heatScheme, heatIntensity, mapStyle, selectedId, fitAllRoutes, compact])
 
   // Spotlight dimming
   useEffect(() => {
@@ -781,14 +786,15 @@ export function CompositeRouteMap({
   }, [selectedId, alignedRoutes, mapStyle])
 
   useEffect(() => {
-    if (resetViewSignal === 0) return
+    if (resetViewSignal === 0 || resetViewSignal === lastResetSignalRef.current) return
+    lastResetSignalRef.current = resetViewSignal
     const map = mapRef.current
     if (!map) return
-    const bounds = getRouteBounds(alignedRoutes, fitAllRoutes)
+    const bounds = getRouteBounds(alignedRoutesRef.current, fitAllRoutes)
     if (bounds) {
       map.flyToBounds(bounds, { padding: compact ? [20, 20] : [36, 36], maxZoom: compact ? 14 : 13, duration: 0.55 })
     }
-  }, [resetViewSignal, alignedRoutes, fitAllRoutes, compact])
+  }, [resetViewSignal, fitAllRoutes, compact])
 
   useEffect(() => {
     if (zoomInSignal === 0) return

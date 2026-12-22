@@ -6,6 +6,14 @@ export interface ReleaseNoteEntry {
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
   {
+    version: '0.1.10',
+    date: '2026-12-22',
+    highlights: [
+      '地图默认视觉升级：地图类型默认采用「暖米纸感」，轨迹颜色默认采用「烈焰」，与明亮浅色应用主题更协调',
+      '彻底修复切换地图类型或轨迹颜色时地图意外缩放/跳转的问题：原地无缝切换底图与色带，高德底图间切换零重算零闪烁',
+    ],
+  },
+  {
     version: '0.1.9',
     date: '2026-12-22',
     highlights: [
