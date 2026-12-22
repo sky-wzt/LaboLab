@@ -691,6 +691,43 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ oldest, newest }),
     }),
+  saveMyWhooshCreds: (body: {
+    auth_mode: 'password' | 'token' | 'local_dir'
+    username?: string
+    password?: string
+    web_token?: string
+    local_dir?: string
+  }) =>
+    request<any>('/api/integrations/mywhoosh', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  testMyWhoosh: () => request<any>('/api/integrations/mywhoosh/test', { method: 'POST' }),
+  syncMyWhoosh: (oldest?: string, newest?: string) =>
+    request<any>('/api/integrations/mywhoosh/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ oldest, newest }),
+    }),
+  saveZwiftCreds: (body: {
+    auth_mode: 'password' | 'local_dir'
+    username?: string
+    password?: string
+    local_dir?: string
+  }) =>
+    request<any>('/api/integrations/zwift', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  testZwift: () => request<any>('/api/integrations/zwift/test', { method: 'POST' }),
+  syncZwift: (oldest?: string, newest?: string) =>
+    request<any>('/api/integrations/zwift/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ oldest, newest }),
+    }),
   editIcuActivity: (
     id: number,
     body: { name?: string; feel?: number; rpe?: number; description?: string }

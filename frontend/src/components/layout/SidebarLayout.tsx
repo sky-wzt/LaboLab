@@ -100,7 +100,9 @@ export function SidebarLayout() {
       const added =
         (r.icu_activities?.ingested ?? 0) +
         (r.igpsport_activities?.ingested ?? 0) +
-        (r.magene_activities?.ingested ?? 0)
+        (r.magene_activities?.ingested ?? 0) +
+        (r.mywhoosh_activities?.ingested ?? 0) +
+        (r.zwift_activities?.ingested ?? 0)
       setSyncNotice({
         ok: true,
         text: `已同步：新增 ${added} 场 · 恢复 ${r.wellness_days_synced ?? 0} 天`,

@@ -16,13 +16,17 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 import tempfile
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from cryptography.hazmat.primitives import padding as sym_padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 import httpx
 
 from app.db.database import Database
@@ -94,6 +98,8 @@ def get_integration_status(db: Database) -> dict[str, Any]:
     i = load_credentials(db, "icu") or {}
     igp = load_credentials(db, "igpsport") or {}
     mg = load_credentials(db, "magene") or {}
+    mw = load_credentials(db, "mywhoosh") or {}
+    zw = load_credentials(db, "zwift") or {}
     with db.connect() as conn:
         states = {
             r["provider"]: dict(r)
@@ -122,6 +128,27 @@ def get_integration_status(db: Database) -> dict[str, Any]:
             "auth_mode": mg.get("auth_mode", "password"),
             "username": mg.get("username", ""),
             "sync_state": states.get("magene"),
+        },
+        "mywhoosh": {
+            "configured": bool(
+                mw.get("web_token")
+                or mw.get("local_dir")
+                or (mw.get("username") and mw.get("password"))
+            ),
+            "auth_mode": mw.get("auth_mode", "password"),
+            "username": mw.get("username", ""),
+            "local_dir": mw.get("local_dir", ""),
+            "sync_state": states.get("mywhoosh"),
+        },
+        "zwift": {
+            "configured": bool(
+                zw.get("local_dir")
+                or (zw.get("username") and zw.get("password"))
+            ),
+            "auth_mode": zw.get("auth_mode", "password"),
+            "username": zw.get("username", ""),
+            "local_dir": zw.get("local_dir", ""),
+            "sync_state": states.get("zwift"),
         },
     }
 
@@ -1131,6 +1158,9 @@ def run_unified_sync(
         "icu_activities": None,
         "icu_calendar": None,
         "igpsport_activities": None,
+        "magene_activities": None,
+        "mywhoosh_activities": None,
+        "zwift_activities": None,
         "wellness_days_synced": 0,
         "errors": [],
     }
@@ -1240,6 +1270,34 @@ def run_unified_sync(
         except Exception as exc:
             report["errors"].append(f"Magene: {exc}")
             _update_sync_state(db, "magene", "error", str(exc))
+
+    # 5. MyWhoosh (Virtual Cycling direct .fit download or local folder scan, SHA-256 deduplicated)
+    mw_creds = load_credentials(db, "mywhoosh")
+    if mw_creds and (
+        mw_creds.get("web_token")
+        or mw_creds.get("local_dir")
+        or (mw_creds.get("username") and mw_creds.get("password"))
+    ):
+        try:
+            report["mywhoosh_activities"] = sync_mywhoosh_activities(
+                db, oldest=oldest_act, newest=newest_s
+            )
+            _update_sync_state(db, "mywhoosh", "healthy", None)
+        except Exception as exc:
+            report["errors"].append(f"MyWhoosh: {exc}")
+            _update_sync_state(db, "mywhoosh", "error", str(exc))
+
+    # 6. Zwift (Virtual Cycling direct .fit download via Zwift Mobile API or local folder scan)
+    zw_creds = load_credentials(db, "zwift")
+    if zw_creds and (zw_creds.get("local_dir") or (zw_creds.get("username") and zw_creds.get("password"))):
+        try:
+            report["zwift_activities"] = sync_zwift_activities(
+                db, oldest=oldest_act, newest=newest_s
+            )
+            _update_sync_state(db, "zwift", "healthy", None)
+        except Exception as exc:
+            report["errors"].append(f"Zwift: {exc}")
+            _update_sync_state(db, "zwift", "error", str(exc))
 
     return report
 
@@ -1650,6 +1708,707 @@ def sync_magene_activities(
 
     return {
         "total_remote": total_remote or len(remote_rows),
+        "ingested": ingested,
+        "duplicates": duplicates,
+        "skipped": skipped,
+        "errors": errors[:10],
+    }
+
+
+# ---------------- MyWhoosh Virtual Cycling Native .fit Client ----------------
+
+
+def _mywhoosh_cryptojs_encrypt(payload: dict[str, Any], passphrase: str = "D9436E508087E863") -> str:
+    """Byte-compatible with CryptoJS.AES.encrypt(JSON.stringify(payload), passphrase).toString().
+
+    Uses OpenSSL EVP_BytesToKey (MD5) + AES-256-CBC + PKCS7 with 'Salted__' + 8-byte random salt.
+    """
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    salt = os.urandom(8)
+    pass_bytes = passphrase.encode("utf-8")
+    d = b""
+    d_i = b""
+    while len(d) < 48:
+        d_i = hashlib.md5(d_i + pass_bytes + salt).digest()
+        d += d_i
+    key, iv = d[:32], d[32:48]
+    padder = sym_padding.PKCS7(128).padder()
+    padded = padder.update(raw) + padder.finalize()
+    cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+    enc = cipher.encryptor()
+    ct = enc.update(padded) + enc.finalize()
+    return base64.b64encode(b"Salted__" + salt + ct).decode("ascii")
+
+
+def _detect_local_mywhoosh_dir() -> Path | None:
+    """Auto-detect Windows Store MyWhoosh local FIT directory if installed."""
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        pkgs = Path(local_app) / "Packages"
+        if pkgs.exists():
+            for p in pkgs.glob("*MyWhoosh*"):
+                cand = p / "LocalCache" / "Local" / "MyWhoosh" / "Content" / "Data"
+                if cand.exists():
+                    return cand
+    return None
+
+
+class MyWhooshClient:
+    """MyWhoosh virtual cycling direct .fit sync client.
+
+    Supports three modes stored encrypted in LocalVault:
+      1. 'password': MyWhoosh email + password via services.mywhoosh.com/http-service/api/login
+      2. 'token': Bearer webToken copied from event.mywhoosh.com localStorage('webToken')
+      3. 'local_dir': Local Windows MyWhoosh .fit folder scan (offline, zero auth)
+    """
+
+    LOGIN_URL = "https://services.mywhoosh.com/http-service/api/login"
+    ACTIVITIES_URL = "https://service14.mywhoosh.com/v2/rider/profile/activities"
+    DOWNLOAD_URL = "https://service14.mywhoosh.com/v2/rider/profile/download-activity-file"
+    USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+
+    def __init__(self, db: Database, creds: dict[str, Any]) -> None:
+        self.db = db
+        self.creds = dict(creds)
+        self.auth_mode = str(creds.get("auth_mode") or "password")
+        self.username = str(creds.get("username") or "").strip()
+        self.password = str(creds.get("password") or "")
+        self.web_token = str(creds.get("web_token") or "").strip()
+        self.local_dir = str(creds.get("local_dir") or "").strip()
+        self.device_id = str(creds.get("device_id") or "") or str(uuid.uuid4())
+        self.cached_token: str = str(creds.get("cached_access_token") or "").strip()
+
+    @staticmethod
+    def _clean_token(tok: str) -> str:
+        t = tok.strip().strip('"').strip("'")
+        if t.lower().startswith("bearer "):
+            t = t[7:].strip()
+        return t
+
+    def _headers(self, token: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {token}",
+            "User-Agent": self.USER_AGENT,
+            "Origin": "https://event.mywhoosh.com",
+            "Referer": "https://event.mywhoosh.com/",
+            "Accept": "application/json, text/plain, */*",
+        }
+
+    def authenticate(self, force_refresh: bool = False) -> str:
+        if self.auth_mode == "token":
+            tok = self._clean_token(self.web_token)
+            if not tok:
+                raise ValueError("未填写 MyWhoosh Web Token（可在 event.mywhoosh.com 登录后从 localStorage 复制 webToken）")
+            return tok
+
+        if not force_refresh and self.cached_token:
+            return self.cached_token
+
+        if not self.username or not self.password:
+            raise ValueError("未填写 MyWhoosh 登录邮箱或密码")
+
+        body = {
+            "Username": self.username,
+            "Password": self.password,
+            "Platform": "Android",
+            "Action": 1001,
+            "CorrelationId": str(uuid.uuid4()),
+            "DeviceId": self.device_id,
+            "Authorization": "",
+        }
+        with httpx.Client(timeout=25.0, follow_redirects=True) as client:
+            r = client.post(
+                self.LOGIN_URL,
+                json=body,
+                headers={"Content-Type": "application/json", "User-Agent": "labolab/1.0"},
+            )
+        if r.status_code >= 400:
+            raise RuntimeError(f"MyWhoosh 登录失败 (HTTP {r.status_code}): {r.text[:220]}")
+        data = r.json()
+        if not data.get("Success") and not data.get("AccessToken"):
+            msg = data.get("Message") or data.get("message") or "邮箱或密码错误"
+            raise ValueError(f"MyWhoosh 登录失败：{msg}")
+
+        token = self._clean_token(str(data.get("AccessToken") or ""))
+        if not token:
+            raise RuntimeError("MyWhoosh 登录响应中未包含 AccessToken")
+
+        self.cached_token = token
+        self.creds["cached_access_token"] = token
+        self.creds["device_id"] = self.device_id
+        if data.get("WhooshId"):
+            self.creds["whoosh_id"] = str(data["WhooshId"])
+        save_credentials(self.db, "mywhoosh", self.creds)
+        return token
+
+    def _post_profile(self, url: str, payload: dict[str, Any], retry_auth: bool = True) -> dict[str, Any]:
+        token = self.authenticate(force_refresh=False)
+        encrypted = _mywhoosh_cryptojs_encrypt(payload)
+        headers = {**self._headers(token), "Content-Type": "application/json"}
+        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+            r = client.post(url, content=encrypted.encode("utf-8"), headers=headers)
+            if r.status_code in (401, 403) and retry_auth and self.auth_mode == "password":
+                token = self.authenticate(force_refresh=True)
+                headers = {**self._headers(token), "Content-Type": "application/json"}
+                r = client.post(url, content=encrypted.encode("utf-8"), headers=headers)
+            if r.status_code == 400:
+                # Fallback to plain JSON body if endpoint accepts unencrypted payload
+                r2 = client.post(url, json=payload, headers=headers)
+                if r2.status_code < 400:
+                    r = r2
+        if r.status_code in (401, 403):
+            hint = (
+                "MyWhoosh 鉴权失效 (HTTP 401/403)。若账号密码接口的 Token 无法访问活动中心，"
+                "请切换为「Web Token 模式」并在 event.mywhoosh.com 登录后粘贴 localStorage 中的 webToken。"
+            )
+            raise ValueError(hint)
+        if r.status_code >= 400:
+            raise RuntimeError(f"MyWhoosh 接口请求失败 (HTTP {r.status_code}): {r.text[:220]}")
+        try:
+            return r.json()
+        except Exception as exc:
+            raise RuntimeError(f"MyWhoosh 响应解析失败: {exc}")
+
+    def list_activities(self, max_pages: int = 8) -> tuple[list[dict[str, Any]], int]:
+        rows: list[dict[str, Any]] = []
+        total_count = 0
+        for page in range(1, max_pages + 1):
+            data = self._post_profile(
+                self.ACTIVITIES_URL,
+                {"type": "", "page": page, "sortDate": "DESC"},
+            )
+            container = data.get("data") if isinstance(data.get("data"), dict) else data
+            items = container.get("results") or container.get("activities") or []
+            if not isinstance(items, list):
+                break
+            total_count = int(container.get("totalCount") or total_count or len(items))
+            rows.extend(items)
+            total_pages = int(container.get("totalPages") or 1)
+            if not items or page >= total_pages:
+                break
+        return rows, total_count or len(rows)
+
+    def download_fit(self, file_id: Any) -> bytes:
+        res = self._post_profile(self.DOWNLOAD_URL, {"fileId": file_id})
+        signed_url = res.get("data") if isinstance(res.get("data"), str) else res.get("url")
+        if not signed_url or not str(signed_url).startswith("https://"):
+            raise RuntimeError(f"未获取到有效的 MyWhoosh FIT 下载链接: {str(res)[:160]}")
+        # Important: Do NOT attach MyWhoosh Bearer header to pre-signed S3 URL
+        with httpx.Client(timeout=60.0, follow_redirects=True) as client:
+            fr = client.get(str(signed_url), headers={"User-Agent": self.USER_AGENT})
+        if fr.status_code >= 400 or not fr.content:
+            raise RuntimeError(f"下载 MyWhoosh FIT 失败 (HTTP {fr.status_code})")
+        raw = fr.content
+        if raw[:2] == b"\x1f\x8b":
+            try:
+                raw = gzip.decompress(raw)
+            except Exception:
+                pass
+        return raw
+
+
+def _parse_mywhoosh_date_str(item: dict[str, Any]) -> str | None:
+    for k in ("date", "timestamp", "startTime", "createdAt", "activityDate"):
+        v = item.get(k)
+        if v is None:
+            continue
+        if isinstance(v, (int, float)):
+            sec = float(v) / 1000.0 if float(v) > 10_000_000_000 else float(v)
+            try:
+                return datetime.fromtimestamp(sec).strftime("%Y-%m-%d")
+            except Exception:
+                continue
+        s = str(v).strip()
+        if s.isdigit():
+            sec = float(s) / 1000.0 if float(s) > 10_000_000_000 else float(s)
+            try:
+                return datetime.fromtimestamp(sec).strftime("%Y-%m-%d")
+            except Exception:
+                continue
+        if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+            return s[:10]
+    return None
+
+
+def test_mywhoosh_connection(db: Database) -> dict[str, Any]:
+    creds = load_credentials(db, "mywhoosh")
+    if not creds:
+        return {"ok": False, "error": "尚未保存 MyWhoosh 凭证"}
+    try:
+        mode = str(creds.get("auth_mode") or "password")
+        if mode == "local_dir":
+            target = Path(str(creds.get("local_dir") or "").strip()) if creds.get("local_dir") else _detect_local_mywhoosh_dir()
+            if not target or not target.exists():
+                return {"ok": False, "error": "未找到本机 MyWhoosh .fit 目录，请手动填写路径或改用云端直连模式"}
+            fits = list(target.glob("*.fit"))
+            _update_sync_state(db, "mywhoosh", "healthy", None)
+            return {"ok": True, "auth_mode": "local_dir", "local_dir": str(target), "total_activities": len(fits)}
+
+        client = MyWhooshClient(db, creds)
+        rows, total = client.list_activities(max_pages=1)
+        _update_sync_state(db, "mywhoosh", "healthy", None)
+        return {
+            "ok": True,
+            "auth_mode": mode,
+            "total_activities": total,
+            "sample_count": len(rows),
+        }
+    except Exception as exc:
+        _update_sync_state(db, "mywhoosh", "error", str(exc))
+        return {"ok": False, "error": str(exc)}
+
+
+def sync_mywhoosh_activities(
+    db: Database,
+    oldest: str | None = None,
+    newest: str | None = None,
+    max_count: int = 200,
+) -> dict[str, Any]:
+    creds = load_credentials(db, "mywhoosh")
+    if not creds:
+        raise ValueError("未配置 MyWhoosh 凭证")
+
+    today = date.today()
+    oldest_s = oldest or (today - timedelta(days=90)).isoformat()
+    newest_s = newest or (today + timedelta(days=1)).isoformat()
+    mode = str(creds.get("auth_mode") or "password")
+
+    ingested = 0
+    duplicates = 0
+    skipped = 0
+    errors: list[str] = []
+
+    if mode == "local_dir":
+        target = Path(str(creds.get("local_dir") or "").strip()) if creds.get("local_dir") else _detect_local_mywhoosh_dir()
+        if not target or not target.exists():
+            raise ValueError("未找到本机 MyWhoosh .fit 目录")
+        fit_files = sorted(target.glob("*.fit"), key=lambda p: p.stat().st_mtime, reverse=True)[:max_count]
+        for fp in fit_files:
+            try:
+                res = ingest_file(db, fp, original_filename=fp.name)
+                if res["status"] == "ingested":
+                    ingested += 1
+                    with db.connect() as conn:
+                        conn.execute(
+                            "UPDATE activities SET activity_type = 'virtual_ride', device_name = COALESCE(NULLIF(device_name, ''), 'MyWhoosh') WHERE id = ?",
+                            (res["activity_id"],),
+                        )
+                elif res["status"] == "duplicate":
+                    duplicates += 1
+                else:
+                    skipped += 1
+            except Exception as exc:
+                errors.append(f"{fp.name}: {exc}")
+        return {
+            "total_remote": len(fit_files),
+            "ingested": ingested,
+            "duplicates": duplicates,
+            "skipped": skipped,
+            "errors": errors[:10],
+        }
+
+    client = MyWhooshClient(db, creds)
+    remote_rows, total_remote = client.list_activities(max_pages=max(1, min(15, (max_count + 19) // 20)))
+
+    with db.connect() as conn:
+        existing_mw_ids = {
+            str(r["external_mywhoosh_id"])
+            for r in conn.execute(
+                "SELECT external_mywhoosh_id FROM activities WHERE external_mywhoosh_id IS NOT NULL AND record_status IN ('active', 'merged')"
+            ).fetchall()
+        }
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for item in remote_rows[:max_count]:
+            file_id = item.get("activityFileId") or item.get("fileId")
+            mw_id = str(item.get("id") or item.get("_id") or file_id or "").strip()
+            if not mw_id or not file_id:
+                skipped += 1
+                continue
+            if mw_id in existing_mw_ids:
+                duplicates += 1
+                continue
+            act_date = _parse_mywhoosh_date_str(item)
+            if act_date and (act_date < oldest_s or act_date > newest_s):
+                skipped += 1
+                continue
+
+            try:
+                fit_bytes = client.download_fit(file_id)
+                safe_name = f"mywhoosh_{mw_id}.fit"
+                tmp_path = Path(tmpdir) / safe_name
+                tmp_path.write_bytes(fit_bytes)
+                res = ingest_file(db, tmp_path, original_filename=safe_name)
+                if res["status"] == "ingested":
+                    ingested += 1
+                    remote_title = str(item.get("name") or item.get("title") or "").strip() or None
+                    with db.connect() as conn:
+                        conn.execute(
+                            """
+                            UPDATE activities
+                            SET external_mywhoosh_id = ?,
+                                activity_type = 'virtual_ride',
+                                title = COALESCE(?, title),
+                                device_name = COALESCE(NULLIF(device_name, ''), 'MyWhoosh')
+                            WHERE id = ?
+                            """,
+                            (mw_id, remote_title, res["activity_id"]),
+                        )
+                    existing_mw_ids.add(mw_id)
+                elif res["status"] == "duplicate":
+                    duplicates += 1
+                    if res.get("activity_id"):
+                        with db.connect() as conn:
+                            conn.execute(
+                                "UPDATE activities SET external_mywhoosh_id = COALESCE(external_mywhoosh_id, ?) WHERE id = ?",
+                                (mw_id, res["activity_id"]),
+                            )
+                else:
+                    skipped += 1
+            except Exception as exc:
+                errors.append(f"{mw_id}: {exc}")
+
+    return {
+        "total_remote": total_remote or len(remote_rows),
+        "ingested": ingested,
+        "duplicates": duplicates,
+        "skipped": skipped,
+        "errors": errors[:10],
+    }
+
+
+# ---------------- Zwift Virtual Cycling Native .fit Client ----------------
+
+
+def _detect_local_zwift_dir() -> Path | None:
+    """Auto-detect local Zwift Activities folder (Documents/Zwift/Activities)."""
+    for base in (Path.home() / "Documents", Path.home() / "OneDrive" / "Documents"):
+        cand = base / "Zwift" / "Activities"
+        if cand.exists():
+            return cand
+    return None
+
+
+class ZwiftClient:
+    """Zwift Mobile API direct .fit sync client (adapted from jsmits/zwift-client).
+
+    Auth:
+      - POST https://secure.zwift.com/auth/realms/zwift/protocol/openid-connect/token
+        (fallback: https://secure.zwift.com/auth/realms/zwift/tokens/access/codes)
+      - client_id = Zwift_Mobile_Link
+    Activities & FIT:
+      - GET  https://us-or-rly101.zwift.com/api/profiles/me
+      - GET  https://us-or-rly101.zwift.com/api/profiles/{player_id}/activities?start=0&limit=30
+      - GET  https://{fitFileBucket}.s3.amazonaws.com/{fitFileKey}
+    """
+
+    TOKEN_URLS = (
+        "https://secure.zwift.com/auth/realms/zwift/protocol/openid-connect/token",
+        "https://secure.zwift.com/auth/realms/zwift/tokens/access/codes",
+    )
+    API_BASE = "https://us-or-rly101.zwift.com"
+    USER_AGENT = "Zwift/115 CFNetwork/758.0.2 Darwin/15.0.0"
+
+    def __init__(self, db: Database, creds: dict[str, Any]) -> None:
+        self.db = db
+        self.creds = dict(creds)
+        self.username = str(creds.get("username") or "").strip()
+        self.password = str(creds.get("password") or "")
+        self.access_token = str(creds.get("cached_access_token") or "").strip()
+        self.refresh_token = str(creds.get("cached_refresh_token") or "").strip()
+        self.token_expires_at = float(creds.get("token_expires_at") or 0)
+        self.player_id = str(creds.get("player_id") or "").strip()
+
+    def authenticate(self, force_refresh: bool = False) -> str:
+        now = time.time()
+        if not force_refresh and self.access_token and now < self.token_expires_at - 30:
+            return self.access_token
+
+        if not self.username or not self.password:
+            raise ValueError("未填写 Zwift 登录邮箱或密码")
+
+        payload: dict[str, str]
+        if not force_refresh and self.refresh_token:
+            payload = {
+                "client_id": "Zwift_Mobile_Link",
+                "grant_type": "refresh_token",
+                "refresh_token": self.refresh_token,
+            }
+        else:
+            payload = {
+                "client_id": "Zwift_Mobile_Link",
+                "grant_type": "password",
+                "username": self.username,
+                "password": self.password,
+            }
+
+        last_err = ""
+        data: dict[str, Any] | None = None
+        with httpx.Client(timeout=25.0, follow_redirects=True) as client:
+            for url in self.TOKEN_URLS:
+                r = client.post(
+                    url,
+                    data=payload,
+                    headers={"User-Agent": self.USER_AGENT},
+                )
+                if r.status_code == 200:
+                    data = r.json()
+                    break
+                if r.status_code in (400, 401) and payload.get("grant_type") == "refresh_token":
+                    # Retry with password if refresh token expired
+                    payload = {
+                        "client_id": "Zwift_Mobile_Link",
+                        "grant_type": "password",
+                        "username": self.username,
+                        "password": self.password,
+                    }
+                    r2 = client.post(url, data=payload, headers={"User-Agent": self.USER_AGENT})
+                    if r2.status_code == 200:
+                        data = r2.json()
+                        break
+                    last_err = f"HTTP {r2.status_code}: {r2.text[:200]}"
+                else:
+                    last_err = f"HTTP {r.status_code}: {r.text[:200]}"
+
+        if not data or not data.get("access_token"):
+            raise ValueError(f"Zwift 登录失败，请检查邮箱密码（{last_err}）")
+
+        self.access_token = str(data["access_token"])
+        self.refresh_token = str(data.get("refresh_token") or self.refresh_token or "")
+        expires_in = int(data.get("expires_in") or 3600)
+        self.token_expires_at = now + max(60, expires_in - 30)
+
+        self.creds["cached_access_token"] = self.access_token
+        self.creds["cached_refresh_token"] = self.refresh_token
+        self.creds["token_expires_at"] = self.token_expires_at
+        save_credentials(self.db, "zwift", self.creds)
+        return self.access_token
+
+    def _get_json(self, path: str, retry_auth: bool = True) -> Any:
+        token = self.authenticate(force_refresh=False)
+        headers = {
+            "Accept": "application/json",
+            "Authorization": f"Bearer {token}",
+            "User-Agent": self.USER_AGENT,
+        }
+        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+            r = client.get(f"{self.API_BASE}{path}", headers=headers)
+            if r.status_code == 401 and retry_auth:
+                token = self.authenticate(force_refresh=True)
+                headers["Authorization"] = f"Bearer {token}"
+                r = client.get(f"{self.API_BASE}{path}", headers=headers)
+        if r.status_code >= 400:
+            raise RuntimeError(f"Zwift API 请求失败 (HTTP {r.status_code}): {r.text[:200]}")
+        return r.json()
+
+    def get_profile(self) -> dict[str, Any]:
+        prof = self._get_json("/api/profiles/me")
+        if isinstance(prof, dict) and prof.get("id"):
+            self.player_id = str(prof["id"])
+            self.creds["player_id"] = self.player_id
+            save_credentials(self.db, "zwift", self.creds)
+        return prof if isinstance(prof, dict) else {}
+
+    def ensure_player_id(self) -> str:
+        if not self.player_id:
+            self.get_profile()
+        if not self.player_id:
+            raise RuntimeError("未能获取 Zwift 账号 Player ID")
+        return self.player_id
+
+    def list_activities(self, max_count: int = 100) -> list[dict[str, Any]]:
+        pid = self.ensure_player_id()
+        rows: list[dict[str, Any]] = []
+        page_size = 30
+        start = 0
+        while len(rows) < max_count:
+            batch = self._get_json(f"/api/profiles/{pid}/activities?start={start}&limit={page_size}")
+            if not isinstance(batch, list) or not batch:
+                break
+            rows.extend(batch)
+            if len(batch) < page_size:
+                break
+            start += page_size
+        return rows[:max_count]
+
+    def get_activity_detail(self, activity_id: str) -> dict[str, Any]:
+        pid = self.ensure_player_id()
+        data = self._get_json(f"/api/profiles/{pid}/activities/{activity_id}")
+        return data if isinstance(data, dict) else {}
+
+    def download_fit(self, bucket: str, key: str) -> bytes:
+        url = f"https://{bucket}.s3.amazonaws.com/{key.lstrip('/')}"
+        with httpx.Client(timeout=60.0, follow_redirects=True) as client:
+            r = client.get(url, headers={"User-Agent": self.USER_AGENT})
+        if r.status_code >= 400 or not r.content:
+            raise RuntimeError(f"下载 Zwift FIT 失败 (HTTP {r.status_code})")
+        raw = r.content
+        if raw[:2] == b"\x1f\x8b":
+            try:
+                raw = gzip.decompress(raw)
+            except Exception:
+                pass
+        return raw
+
+
+def test_zwift_connection(db: Database) -> dict[str, Any]:
+    creds = load_credentials(db, "zwift")
+    if not creds:
+        return {"ok": False, "error": "尚未保存 Zwift 凭证"}
+    try:
+        mode = str(creds.get("auth_mode") or "password")
+        if mode == "local_dir":
+            target = Path(str(creds.get("local_dir") or "").strip()) if creds.get("local_dir") else _detect_local_zwift_dir()
+            if not target or not target.exists():
+                return {"ok": False, "error": "未找到本机 Documents/Zwift/Activities 目录，请手动填写路径或改用账号直连"}
+            fits = [p for p in target.glob("*.fit") if "inprogress" not in p.name.lower()]
+            _update_sync_state(db, "zwift", "healthy", None)
+            return {"ok": True, "auth_mode": "local_dir", "local_dir": str(target), "total_activities": len(fits)}
+
+        client = ZwiftClient(db, creds)
+        prof = client.get_profile()
+        acts = client.list_activities(max_count=5)
+        name = " ".join(x for x in (prof.get("firstName"), prof.get("lastName")) if x).strip() or str(prof.get("id") or "")
+        _update_sync_state(db, "zwift", "healthy", None)
+        return {
+            "ok": True,
+            "auth_mode": "password",
+            "athlete_name": name,
+            "player_id": str(prof.get("id") or ""),
+            "sample_count": len(acts),
+        }
+    except Exception as exc:
+        _update_sync_state(db, "zwift", "error", str(exc))
+        return {"ok": False, "error": str(exc)}
+
+
+def sync_zwift_activities(
+    db: Database,
+    oldest: str | None = None,
+    newest: str | None = None,
+    max_count: int = 200,
+) -> dict[str, Any]:
+    creds = load_credentials(db, "zwift")
+    if not creds:
+        raise ValueError("未配置 Zwift 凭证")
+
+    today = date.today()
+    oldest_s = oldest or (today - timedelta(days=90)).isoformat()
+    newest_s = newest or (today + timedelta(days=1)).isoformat()
+    mode = str(creds.get("auth_mode") or "password")
+
+    ingested = 0
+    duplicates = 0
+    skipped = 0
+    errors: list[str] = []
+
+    if mode == "local_dir":
+        target = Path(str(creds.get("local_dir") or "").strip()) if creds.get("local_dir") else _detect_local_zwift_dir()
+        if not target or not target.exists():
+            raise ValueError("未找到本机 Zwift Activities .fit 目录")
+        fit_files = sorted(
+            [p for p in target.glob("*.fit") if "inprogress" not in p.name.lower()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )[:max_count]
+        for fp in fit_files:
+            try:
+                res = ingest_file(db, fp, original_filename=fp.name)
+                if res["status"] == "ingested":
+                    ingested += 1
+                    with db.connect() as conn:
+                        conn.execute(
+                            "UPDATE activities SET activity_type = 'virtual_ride', device_name = COALESCE(NULLIF(device_name, ''), 'Zwift') WHERE id = ?",
+                            (res["activity_id"],),
+                        )
+                elif res["status"] == "duplicate":
+                    duplicates += 1
+                else:
+                    skipped += 1
+            except Exception as exc:
+                errors.append(f"{fp.name}: {exc}")
+        return {
+            "total_remote": len(fit_files),
+            "ingested": ingested,
+            "duplicates": duplicates,
+            "skipped": skipped,
+            "errors": errors[:10],
+        }
+
+    client = ZwiftClient(db, creds)
+    remote_rows = client.list_activities(max_count=max_count)
+
+    with db.connect() as conn:
+        existing_zw_ids = {
+            str(r["external_zwift_id"])
+            for r in conn.execute(
+                "SELECT external_zwift_id FROM activities WHERE external_zwift_id IS NOT NULL AND record_status IN ('active', 'merged')"
+            ).fetchall()
+        }
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for item in remote_rows[:max_count]:
+            zw_id = str(item.get("id_str") or item.get("id") or "").strip()
+            if not zw_id:
+                skipped += 1
+                continue
+            if zw_id in existing_zw_ids:
+                duplicates += 1
+                continue
+
+            start_raw = str(item.get("startDate") or "")
+            act_date = start_raw[:10] if len(start_raw) >= 10 and start_raw[4] == "-" else None
+            if act_date and (act_date < oldest_s or act_date > newest_s):
+                skipped += 1
+                continue
+
+            try:
+                bucket = item.get("fitFileBucket")
+                key = item.get("fitFileKey")
+                if not bucket or not key:
+                    detail = client.get_activity_detail(zw_id)
+                    bucket = detail.get("fitFileBucket")
+                    key = detail.get("fitFileKey")
+                if not bucket or not key:
+                    skipped += 1
+                    continue
+
+                fit_bytes = client.download_fit(str(bucket), str(key))
+                safe_name = f"zwift_{zw_id}.fit"
+                tmp_path = Path(tmpdir) / safe_name
+                tmp_path.write_bytes(fit_bytes)
+                res = ingest_file(db, tmp_path, original_filename=safe_name)
+                if res["status"] == "ingested":
+                    ingested += 1
+                    remote_title = str(item.get("name") or "").strip() or None
+                    with db.connect() as conn:
+                        conn.execute(
+                            """
+                            UPDATE activities
+                            SET external_zwift_id = ?,
+                                activity_type = 'virtual_ride',
+                                title = COALESCE(?, title),
+                                device_name = COALESCE(NULLIF(device_name, ''), 'Zwift')
+                            WHERE id = ?
+                            """,
+                            (zw_id, remote_title, res["activity_id"]),
+                        )
+                    existing_zw_ids.add(zw_id)
+                elif res["status"] == "duplicate":
+                    duplicates += 1
+                    if res.get("activity_id"):
+                        with db.connect() as conn:
+                            conn.execute(
+                                "UPDATE activities SET external_zwift_id = COALESCE(external_zwift_id, ?) WHERE id = ?",
+                                (zw_id, res["activity_id"]),
+                            )
+                else:
+                    skipped += 1
+            except Exception as exc:
+                errors.append(f"{zw_id}: {exc}")
+
+    return {
+        "total_remote": len(remote_rows),
         "ingested": ingested,
         "duplicates": duplicates,
         "skipped": skipped,

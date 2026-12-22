@@ -6,6 +6,15 @@ export interface ReleaseNoteEntry {
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
   {
+    version: '0.1.11',
+    date: '2026-12-23',
+    highlights: [
+      '新增 MyWhoosh 原生 .fit 直连同步：支持邮箱密码云端直连、网页 Web Token 与本机目录扫盘三模式，自动归类为虚拟骑行并接入全局一键同步，彻底绕开 Strava 中转限制',
+      '新增 Zwift 原生 .fit 直连同步：基于 Zwift Mobile API（Keycloak OAuth2 自动续期 + S3 原始 .fit 下载）与本机 Documents\\Zwift\\Activities 扫盘双模式，自动归类为虚拟骑行并接入全局一键同步',
+      '「设置 → 软件更新与诊断」内置完整中文《LABOLAB 软件使用说明书》，离线随时可展开查阅快速上手、八大模块、六大云端平台配置及常见问题',
+    ],
+  },
+  {
     version: '0.1.10',
     date: '2026-12-22',
     highlights: [

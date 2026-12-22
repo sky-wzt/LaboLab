@@ -2,6 +2,15 @@
 
 All notable changes to **LABOLAB** are documented in this file.
 
+## [0.1.11] - 2026-12-23
+
+### Added
+- **MyWhoosh 原生 `.fit` 同步引擎**：支持邮箱密码云端直连（含 CryptoJS AES-256-CBC 请求编码与 S3 签名 `.fit` 下载）、`event.mywhoosh.com` 网页 Web Token 与本机 `.fit` 目录扫盘三模式，新增 `external_mywhoosh_id` 去重列，自动归类为 `virtual_ride` 并接入全局一键同步。
+- **Zwift 原生 `.fit` 同步引擎**：基于 Zwift Mobile API（`secure.zwift.com` OAuth2 自动续期 + `us-or-rly101.zwift.com` 活动列表 + S3 原始 `.fit` 直链）与本机 `Documents\Zwift\Activities` 扫盘双模式，新增 `external_zwift_id` 去重列，自动归类为 `virtual_ride` 并接入全局一键同步。
+- **内置《LABOLAB 软件使用说明书》**：在「设置 → 软件更新与诊断」中新增可离线展开阅读的完整使用说明书，同时在仓库根目录提供 `USER_GUIDE.md`。
+
+---
+
 ## [0.1.10] - 2026-12-22
 
 ### Changed

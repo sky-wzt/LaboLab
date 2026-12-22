@@ -15,10 +15,14 @@ from app.engine.integrations import (
     sync_icu_calendar,
     sync_igpsport_activities,
     sync_magene_activities,
+    sync_mywhoosh_activities,
+    sync_zwift_activities,
     test_garmin_connection,
     test_icu_connection,
     test_igpsport_connection,
     test_magene_connection,
+    test_mywhoosh_connection,
+    test_zwift_connection,
     update_icu_activity_remote,
 )
 
@@ -48,6 +52,21 @@ class MageneCredsInput(BaseModel):
     username: str = ""
     password: str = ""
     cookie: str = ""
+
+
+class MyWhooshCredsInput(BaseModel):
+    auth_mode: str = "password"  # 'password' | 'token' | 'local_dir'
+    username: str = ""
+    password: str = ""
+    web_token: str = ""
+    local_dir: str = ""
+
+
+class ZwiftCredsInput(BaseModel):
+    auth_mode: str = "password"  # 'password' | 'local_dir'
+    username: str = ""
+    password: str = ""
+    local_dir: str = ""
 
 
 class DateRangeSyncRequest(BaseModel):
@@ -237,6 +256,73 @@ def api_test_magene():
 def api_sync_magene(payload: DateRangeSyncRequest):
     try:
         return sync_magene_activities(get_db(), oldest=payload.oldest, newest=payload.newest)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.put("/mywhoosh")
+def api_save_mywhoosh(payload: MyWhooshCredsInput):
+    db = get_db()
+    existing = load_credentials(db, "mywhoosh") or {}
+    password = payload.password if payload.password else existing.get("password", "")
+    web_token = payload.web_token.strip() or existing.get("web_token", "")
+    local_dir = payload.local_dir.strip() or existing.get("local_dir", "")
+    save_credentials(
+        db,
+        "mywhoosh",
+        {
+            "auth_mode": payload.auth_mode,
+            "username": payload.username.strip() or existing.get("username", ""),
+            "password": password,
+            "web_token": web_token,
+            "local_dir": local_dir,
+            "device_id": existing.get("device_id") or "",
+        },
+    )
+    return {"status": "saved", "provider": "mywhoosh", "auth_mode": payload.auth_mode, "encrypted": "AES-256-GCM"}
+
+
+@router.post("/mywhoosh/test")
+def api_test_mywhoosh():
+    return test_mywhoosh_connection(get_db())
+
+
+@router.post("/mywhoosh/sync")
+def api_sync_mywhoosh(payload: DateRangeSyncRequest):
+    try:
+        return sync_mywhoosh_activities(get_db(), oldest=payload.oldest, newest=payload.newest)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.put("/zwift")
+def api_save_zwift(payload: ZwiftCredsInput):
+    db = get_db()
+    existing = load_credentials(db, "zwift") or {}
+    password = payload.password if payload.password else existing.get("password", "")
+    local_dir = payload.local_dir.strip() or existing.get("local_dir", "")
+    save_credentials(
+        db,
+        "zwift",
+        {
+            "auth_mode": payload.auth_mode,
+            "username": payload.username.strip() or existing.get("username", ""),
+            "password": password,
+            "local_dir": local_dir,
+        },
+    )
+    return {"status": "saved", "provider": "zwift", "auth_mode": payload.auth_mode, "encrypted": "AES-256-GCM"}
+
+
+@router.post("/zwift/test")
+def api_test_zwift():
+    return test_zwift_connection(get_db())
+
+
+@router.post("/zwift/sync")
+def api_sync_zwift(payload: DateRangeSyncRequest):
+    try:
+        return sync_zwift_activities(get_db(), oldest=payload.oldest, newest=payload.newest)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

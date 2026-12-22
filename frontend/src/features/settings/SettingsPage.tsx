@@ -12,13 +12,15 @@ import {
   Activity,
   SlidersHorizontal,
   DownloadCloud,
+  BookOpen,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatBytes, toIsoDate } from '@/lib/format'
 import { RELEASE_NOTES } from '@/data/releaseNotes'
+import { CLOUD_PLATFORM_GUIDES, USER_GUIDE_SECTIONS } from '@/data/userGuide'
 
 type SectionKey = 'cloud' | 'profile' | 'ingestion' | 'storage' | 'update'
-type CloudSourceKey = 'garmin' | 'icu' | 'igpsport' | 'magene'
+type CloudSourceKey = 'garmin' | 'icu' | 'igpsport' | 'magene' | 'mywhoosh' | 'zwift'
 const SETTINGS_OPEN_KEY = 'labolab_settings_active_section_v1'
 const VALID_SECTIONS = new Set<string>(['cloud', 'profile', 'ingestion', 'storage', 'update'])
 
@@ -63,6 +65,26 @@ function MageneIcon() {
   )
 }
 
+function MyWhooshIcon() {
+  return (
+    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-fuchsia-500/15 text-fuchsia-400">
+      <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 4.5l2.6 7 3.4-5.2 3.4 5.2L14 4.5" />
+      </svg>
+    </span>
+  )
+}
+
+function ZwiftIcon() {
+  return (
+    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#FC4C02]/15 text-[#FC4C02]">
+      <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3.5 4h9l-9 8h9" />
+      </svg>
+    </span>
+  )
+}
+
 function loadActiveSection(): SectionKey | null {
   try {
     const raw = localStorage.getItem(SETTINGS_OPEN_KEY)
@@ -93,6 +115,15 @@ export function SettingsPage() {
   const [mageneUsername, setMageneUsername] = useState('')
   const [magenePassword, setMagenePassword] = useState('')
   const [mageneCookie, setMageneCookie] = useState('')
+  const [mwAuthMode, setMwAuthMode] = useState<'password' | 'token' | 'local_dir'>('password')
+  const [mwUsername, setMwUsername] = useState('')
+  const [mwPassword, setMwPassword] = useState('')
+  const [mwToken, setMwToken] = useState('')
+  const [mwLocalDir, setMwLocalDir] = useState('')
+  const [zwAuthMode, setZwAuthMode] = useState<'password' | 'local_dir'>('password')
+  const [zwUsername, setZwUsername] = useState('')
+  const [zwPassword, setZwPassword] = useState('')
+  const [zwLocalDir, setZwLocalDir] = useState('')
   const [cloudMsg, setCloudMsg] = useState<string | null>(null)
   const [cloudErr, setCloudErr] = useState<string | null>(null)
 
@@ -105,6 +136,16 @@ export function SettingsPage() {
       setIgpUsername(intStatus.igpsport?.username || '')
       setMageneAuthMode(intStatus.magene?.auth_mode === 'cookie' ? 'cookie' : 'password')
       setMageneUsername(intStatus.magene?.username || '')
+      setMwAuthMode(
+        intStatus.mywhoosh?.auth_mode === 'token' || intStatus.mywhoosh?.auth_mode === 'local_dir'
+          ? intStatus.mywhoosh.auth_mode
+          : 'password'
+      )
+      setMwUsername(intStatus.mywhoosh?.username || '')
+      setMwLocalDir(intStatus.mywhoosh?.local_dir || '')
+      setZwAuthMode(intStatus.zwift?.auth_mode === 'local_dir' ? 'local_dir' : 'password')
+      setZwUsername(intStatus.zwift?.username || '')
+      setZwLocalDir(intStatus.zwift?.local_dir || '')
     }
   }, [intStatus])
 
@@ -241,6 +282,100 @@ export function SettingsPage() {
     onError: (e: any) => setCloudErr(e.message),
   })
 
+  const saveMyWhooshMut = useMutation({
+    mutationFn: () =>
+      api.saveMyWhooshCreds({
+        auth_mode: mwAuthMode,
+        username: mwUsername,
+        password: mwPassword,
+        web_token: mwToken,
+        local_dir: mwLocalDir,
+      }),
+    onSuccess: () => {
+      setMwPassword('')
+      setMwToken('')
+      setCloudErr(null)
+      setCloudMsg('MyWhoosh 凭证已使用 AES-256-GCM 加密保存')
+      qc.invalidateQueries({ queryKey: ['integrations-status'] })
+    },
+    onError: (e: any) => setCloudErr(e.message),
+  })
+
+  const testMyWhooshMut = useMutation({
+    mutationFn: api.testMyWhoosh,
+    onSuccess: (r) => {
+      if (r.ok) {
+        setCloudErr(null)
+        setCloudMsg(`MyWhoosh 连接成功：检测到 ${r.total_activities ?? 0} 条虚拟骑行活动`)
+      } else {
+        setCloudErr(r.error || 'MyWhoosh 连接失败')
+      }
+    },
+    onError: (e: any) => setCloudErr(e.message),
+  })
+
+  const syncMyWhooshMut = useMutation({
+    mutationFn: () => api.syncMyWhoosh('2020-01-01'),
+    onSuccess: (r) => {
+      setCloudErr(r.errors?.length ? r.errors.join(' | ') : null)
+      setCloudMsg(
+        `MyWhoosh 同步完成：云端 ${r.total_remote ?? 0} 条，新增 ${r.ingested ?? 0} 条，去重跳过 ${r.duplicates ?? 0} 条`
+      )
+      qc.invalidateQueries({ queryKey: ['integrations-status'] })
+      qc.invalidateQueries({ queryKey: ['overview'] })
+      qc.invalidateQueries({ queryKey: ['activities'] })
+      qc.invalidateQueries({ queryKey: ['geo-routes'] })
+    },
+    onError: (e: any) => setCloudErr(e.message),
+  })
+
+  const saveZwiftMut = useMutation({
+    mutationFn: () =>
+      api.saveZwiftCreds({
+        auth_mode: zwAuthMode,
+        username: zwUsername,
+        password: zwPassword,
+        local_dir: zwLocalDir,
+      }),
+    onSuccess: () => {
+      setZwPassword('')
+      setCloudErr(null)
+      setCloudMsg('Zwift 凭证已使用 AES-256-GCM 加密保存')
+      qc.invalidateQueries({ queryKey: ['integrations-status'] })
+    },
+    onError: (e: any) => setCloudErr(e.message),
+  })
+
+  const testZwiftMut = useMutation({
+    mutationFn: api.testZwift,
+    onSuccess: (r) => {
+      if (r.ok) {
+        setCloudErr(null)
+        const who = r.athlete_name ? ` (${r.athlete_name})` : ''
+        const extra = r.total_activities != null ? `，发现 ${r.total_activities} 个本地 .fit 文件` : ''
+        setCloudMsg(`Zwift 连接成功${who}${extra}`)
+      } else {
+        setCloudErr(r.error || 'Zwift 连接失败')
+      }
+    },
+    onError: (e: any) => setCloudErr(e.message),
+  })
+
+  const syncZwiftMut = useMutation({
+    mutationFn: () => api.syncZwift('2018-01-01'),
+    onSuccess: (r) => {
+      setCloudErr(r.errors?.length ? r.errors.join(' | ') : null)
+      setCloudMsg(
+        `Zwift 同步完成：云端 ${r.total_remote ?? 0} 条，新增 ${r.ingested ?? 0} 条，去重跳过 ${r.duplicates ?? 0} 条`
+      )
+      qc.invalidateQueries({ queryKey: ['integrations-status'] })
+      qc.invalidateQueries({ queryKey: ['overview'] })
+      qc.invalidateQueries({ queryKey: ['activities'] })
+      qc.invalidateQueries({ queryKey: ['geo-routes'] })
+    },
+    onError: (e: any) => setCloudErr(e.message),
+  })
+
   const syncAllMut = useMutation({
     mutationFn: (days: number) => api.syncAll(days, days >= 365 ? 365 : Math.max(days, 90)),
     onSuccess: (r) => {
@@ -248,11 +383,15 @@ export function SettingsPage() {
       const act = r.icu_activities
       const igp = r.igpsport_activities
       const mg = r.magene_activities
+      const mw = r.mywhoosh_activities
+      const zw = r.zwift_activities
       const cal = r.icu_calendar
       const igpPart = igp ? `，iGPSPORT 新增 ${igp.ingested ?? 0}（去重 ${igp.duplicates ?? 0}）` : ''
       const mgPart = mg ? `，迈金新增 ${mg.ingested ?? 0}（去重 ${mg.duplicates ?? 0}）` : ''
+      const mwPart = mw ? `，MyWhoosh 新增 ${mw.ingested ?? 0}（去重 ${mw.duplicates ?? 0}）` : ''
+      const zwPart = zw ? `，Zwift 新增 ${zw.ingested ?? 0}（去重 ${zw.duplicates ?? 0}）` : ''
       setCloudMsg(
-        `同步完成：ICU 新增活动 ${act?.ingested ?? 0}（去重 ${act?.duplicates ?? 0}）${igpPart}${mgPart}，新增日历 ${cal?.imported ?? 0}，恢复数据 ${r.wellness_days_synced ?? 0} 天`
+        `同步完成：ICU 新增活动 ${act?.ingested ?? 0}（去重 ${act?.duplicates ?? 0}）${igpPart}${mgPart}${mwPart}${zwPart}，新增日历 ${cal?.imported ?? 0}，恢复数据 ${r.wellness_days_synced ?? 0} 天`
       )
       qc.invalidateQueries({ queryKey: ['integrations-status'] })
       qc.invalidateQueries({ queryKey: ['overview'] })
@@ -281,6 +420,7 @@ export function SettingsPage() {
   const [activeSection, setActiveSection] = useState<SectionKey | null>(() => loadActiveSection())
   const [activeCloudSource, setActiveCloudSource] = useState<CloudSourceKey | null>(null)
   const [showAllChangelog, setShowAllChangelog] = useState(false)
+  const [showUserGuide, setShowUserGuide] = useState(false)
   const [syncRangeDays, setSyncRangeDays] = useState<number>(() => {
     const saved = Number(localStorage.getItem('labolab_sync_range_days'))
     return [7, 30, 90, 9999].includes(saved) ? saved : 90
@@ -314,7 +454,7 @@ export function SettingsPage() {
   const desktopUpdater = (window as any).labolabDesktop?.updater
   const [upd, setUpd] = useState<any>({
     status: 'idle',
-    currentVersion: '0.1.10',
+    currentVersion: '0.1.11',
     progress: 0,
     message: '',
   })
@@ -820,6 +960,228 @@ export function SettingsPage() {
                   </div>
                 )}
               </div>
+
+              {/* MyWhoosh Virtual Cycling */}
+              <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#141923]">
+                <button
+                  type="button"
+                  onClick={() => toggleCloudSource('mywhoosh')}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-slate-800/40"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <MyWhooshIcon />
+                    <span className="text-xs font-semibold text-white">MyWhoosh</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+                        intStatus?.mywhoosh?.configured
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {intStatus?.mywhoosh?.configured ? '已连接' : '未连接'}
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${activeCloudSource === 'mywhoosh' ? 'rotate-180' : ''}`}
+                    />
+                  </div>
+                </button>
+                {activeCloudSource === 'mywhoosh' && (
+                  <div className="space-y-3 border-t border-slate-800/80 p-4">
+                    <div className="grid gap-2 text-xs sm:grid-cols-12">
+                      <label className="sm:col-span-4 text-[11px] text-slate-400">
+                        同步方式
+                        <select
+                          value={mwAuthMode}
+                          onChange={(e) => setMwAuthMode(e.target.value as 'password' | 'token' | 'local_dir')}
+                          className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 text-xs text-white"
+                        >
+                          <option value="password">邮箱密码云端直连</option>
+                          <option value="token">网页 Web Token（event.mywhoosh.com）</option>
+                          <option value="local_dir">本机 .fit 目录扫盘</option>
+                        </select>
+                      </label>
+
+                      {mwAuthMode === 'password' ? (
+                        <>
+                          <label className="sm:col-span-4 text-[11px] text-slate-400">
+                            MyWhoosh 邮箱
+                            <input
+                              type="email"
+                              placeholder="登录邮箱"
+                              value={mwUsername}
+                              onChange={(e) => setMwUsername(e.target.value)}
+                              className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                            />
+                          </label>
+                          <label className="sm:col-span-4 text-[11px] text-slate-400">
+                            登录密码
+                            <input
+                              type="password"
+                              placeholder={intStatus?.mywhoosh?.configured ? '已加密保存（留空不变）' : '输入登录密码'}
+                              value={mwPassword}
+                              onChange={(e) => setMwPassword(e.target.value)}
+                              className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                            />
+                          </label>
+                        </>
+                      ) : mwAuthMode === 'token' ? (
+                        <label className="sm:col-span-8 text-[11px] text-slate-400">
+                          Web Token（登录 event.mywhoosh.com → F12 控制台输入 localStorage.getItem('webToken') 复制）
+                          <input
+                            type="password"
+                            placeholder={intStatus?.mywhoosh?.configured ? '已加密保存（留空不变）' : '粘贴 webToken'}
+                            value={mwToken}
+                            onChange={(e) => setMwToken(e.target.value)}
+                            className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                          />
+                        </label>
+                      ) : (
+                        <label className="sm:col-span-8 text-[11px] text-slate-400">
+                          本地 .fit 目录路径（留空则自动探测 Windows MyWhoosh 安装目录）
+                          <input
+                            type="text"
+                            placeholder="留空自动探测，或填写自定义 .fit 目录路径"
+                            value={mwLocalDir}
+                            onChange={(e) => setMwLocalDir(e.target.value)}
+                            className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => saveMyWhooshMut.mutate()}
+                        className="rounded-md bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700"
+                      >
+                        加密保存
+                      </button>
+                      <button
+                        disabled={testMyWhooshMut.isPending}
+                        onClick={() => testMyWhooshMut.mutate()}
+                        className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-cyan-300 hover:border-cyan-400"
+                      >
+                        {testMyWhooshMut.isPending ? '测试中...' : '测试连接'}
+                      </button>
+                      <button
+                        disabled={syncMyWhooshMut.isPending}
+                        onClick={() => syncMyWhooshMut.mutate()}
+                        className="inline-flex items-center gap-1 rounded-md border border-fuchsia-500/40 bg-fuchsia-500/10 px-3 py-1.5 text-xs text-fuchsia-300 hover:bg-fuchsia-500/20 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${syncMyWhooshMut.isPending ? 'animate-spin' : ''}`} />
+                        {syncMyWhooshMut.isPending ? '同步中...' : '立即同步 MyWhoosh'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Zwift Virtual Cycling */}
+              <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#141923]">
+                <button
+                  type="button"
+                  onClick={() => toggleCloudSource('zwift')}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-slate-800/40"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <ZwiftIcon />
+                    <span className="text-xs font-semibold text-white">Zwift</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+                        intStatus?.zwift?.configured
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {intStatus?.zwift?.configured ? '已连接' : '未连接'}
+                    </span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${activeCloudSource === 'zwift' ? 'rotate-180' : ''}`}
+                    />
+                  </div>
+                </button>
+                {activeCloudSource === 'zwift' && (
+                  <div className="space-y-3 border-t border-slate-800/80 p-4">
+                    <div className="grid gap-2 text-xs sm:grid-cols-12">
+                      <label className="sm:col-span-4 text-[11px] text-slate-400">
+                        同步方式
+                        <select
+                          value={zwAuthMode}
+                          onChange={(e) => setZwAuthMode(e.target.value as 'password' | 'local_dir')}
+                          className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2 py-1.5 text-xs text-white"
+                        >
+                          <option value="password">Zwift 账号云端直连</option>
+                          <option value="local_dir">本机 Documents/Zwift/Activities 扫盘</option>
+                        </select>
+                      </label>
+
+                      {zwAuthMode === 'password' ? (
+                        <>
+                          <label className="sm:col-span-4 text-[11px] text-slate-400">
+                            Zwift 邮箱
+                            <input
+                              type="email"
+                              placeholder="Zwift 登录邮箱"
+                              value={zwUsername}
+                              onChange={(e) => setZwUsername(e.target.value)}
+                              className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                            />
+                          </label>
+                          <label className="sm:col-span-4 text-[11px] text-slate-400">
+                            登录密码
+                            <input
+                              type="password"
+                              placeholder={intStatus?.zwift?.configured ? '已加密保存（留空不变）' : '输入登录密码'}
+                              value={zwPassword}
+                              onChange={(e) => setZwPassword(e.target.value)}
+                              className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                            />
+                          </label>
+                        </>
+                      ) : (
+                        <label className="sm:col-span-8 text-[11px] text-slate-400">
+                          本地 Activities 目录（留空自动探测 Documents\Zwift\Activities）
+                          <input
+                            type="text"
+                            placeholder="留空自动探测，或填写自定义 .fit 目录路径"
+                            value={zwLocalDir}
+                            onChange={(e) => setZwLocalDir(e.target.value)}
+                            className="mt-1 w-full rounded-md border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-xs text-white focus:border-cyan-400 focus:outline-none"
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => saveZwiftMut.mutate()}
+                        className="rounded-md bg-slate-800 px-3 py-1.5 text-xs text-slate-100 hover:bg-slate-700"
+                      >
+                        加密保存
+                      </button>
+                      <button
+                        disabled={testZwiftMut.isPending}
+                        onClick={() => testZwiftMut.mutate()}
+                        className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-cyan-300 hover:border-cyan-400"
+                      >
+                        {testZwiftMut.isPending ? '测试中...' : '测试连接'}
+                      </button>
+                      <button
+                        disabled={syncZwiftMut.isPending}
+                        onClick={() => syncZwiftMut.mutate()}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#FC4C02]/40 bg-[#FC4C02]/10 px-3 py-1.5 text-xs text-[#FC4C02] hover:bg-[#FC4C02]/20 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${syncZwiftMut.isPending ? 'animate-spin' : ''}`} />
+                        {syncZwiftMut.isPending ? '同步中...' : '立即同步 Zwift'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
         {cloudMsg && (
@@ -1081,7 +1443,7 @@ export function SettingsPage() {
                 ? `有新版本 v${upd.availableVersion}`
                 : upd.status === 'downloaded'
                   ? '已就绪 · 待重启'
-                  : `v${upd.currentVersion || '0.1.10'}`}
+                  : `v${upd.currentVersion || '0.1.11'}`}
             </span>
             <ChevronDown
               className={`h-4 w-4 text-slate-400 transition-transform duration-200 ${activeSection === 'update' ? 'rotate-180' : ''}`}
@@ -1093,7 +1455,7 @@ export function SettingsPage() {
           <div className="space-y-3 border-t border-slate-800/80 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="font-mono text-[11px] text-slate-400">
-                当前版本：v{upd.currentVersion || '0.1.10'} · 更新源：GitHub Releases (sky-wzt/LaboLab)
+                当前版本：v{upd.currentVersion || '0.1.11'} · 更新源：GitHub Releases (sky-wzt/LaboLab)
               </p>
           {desktopUpdater ? (
             <div className="flex items-center gap-2">
@@ -1154,6 +1516,82 @@ export function SettingsPage() {
             </div>
           </div>
         )}
+
+        {/* Built-in Software User Guide */}
+        <div className="space-y-2.5 border-t border-slate-800/80 pt-3">
+          <button
+            type="button"
+            onClick={() => setShowUserGuide((v) => !v)}
+            className="flex w-full items-center justify-between rounded-lg border border-slate-800/80 bg-[#141923] px-3.5 py-2.5 text-left transition hover:border-cyan-500/40"
+          >
+            <span className="flex items-center gap-2 text-xs font-semibold text-white">
+              <BookOpen className="h-3.5 w-3.5 text-[#FC4C02]" />
+              LABOLAB 软件使用说明书（离线内置）
+            </span>
+            <span className="inline-flex items-center gap-1 text-[11px] text-cyan-400">
+              {showUserGuide ? '收起' : '展开阅读'}
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform duration-200 ${showUserGuide ? 'rotate-180' : ''}`}
+              />
+            </span>
+          </button>
+
+          {showUserGuide && (
+            <div className="space-y-4 rounded-xl border border-slate-800/80 bg-[#141923] p-4 text-xs leading-relaxed text-slate-300">
+              {USER_GUIDE_SECTIONS.slice(0, 2).map((sec) => (
+                <div key={sec.id} className="space-y-2">
+                  <div className="font-semibold text-white">{sec.title}</div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {sec.items.map((it) => (
+                      <div key={it.heading} className="rounded-lg border border-slate-800/70 bg-[#0f131b] p-2.5">
+                        <div className="font-semibold text-cyan-300">{it.heading}</div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-400">{it.desc}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+
+              <div className="space-y-2">
+                <div className="font-semibold text-white">三、六大云端平台同步指南（AES-256-GCM 本地加密）</div>
+                <div className="overflow-x-auto rounded-lg border border-slate-800/70 bg-[#0f131b]">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="border-b border-slate-800 text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2 font-medium">平台</th>
+                        <th className="px-3 py-2 font-medium">同步内容</th>
+                        <th className="px-3 py-2 font-medium">配置方式</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70 text-slate-300">
+                      {CLOUD_PLATFORM_GUIDES.map((g) => (
+                        <tr key={g.name}>
+                          <td className="whitespace-nowrap px-3 py-2 font-semibold text-white">{g.name}</td>
+                          <td className="px-3 py-2 text-slate-300">{g.content}</td>
+                          <td className="px-3 py-2 text-slate-400">{g.setup}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {USER_GUIDE_SECTIONS.slice(2).map((sec) => (
+                <div key={sec.id} className="space-y-2">
+                  <div className="font-semibold text-white">{sec.title}</div>
+                  <div className="space-y-2">
+                    {sec.items.map((it) => (
+                      <div key={it.heading} className="rounded-lg border border-slate-800/70 bg-[#0f131b] p-2.5">
+                        <div className="font-semibold text-amber-300">{it.heading}</div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-400">{it.desc}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
         {/* Local Version Release Notes */}
         <div className="space-y-2.5 border-t border-slate-800/80 pt-3">
