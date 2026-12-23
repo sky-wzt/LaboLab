@@ -454,7 +454,7 @@ export function SettingsPage() {
   const desktopUpdater = (window as any).labolabDesktop?.updater
   const [upd, setUpd] = useState<any>({
     status: 'idle',
-    currentVersion: '0.1.13',
+    currentVersion: '0.1.14',
     progress: 0,
     message: '',
   })
@@ -1431,7 +1431,7 @@ export function SettingsPage() {
                 ? `有新版本 v${upd.availableVersion}`
                 : upd.status === 'downloaded'
                   ? '已就绪 · 待重启'
-                  : `v${upd.currentVersion || '0.1.13'}`}
+                  : `v${upd.currentVersion || '0.1.14'}`}
             </span>
             <ChevronDown
               className={`h-4 w-4 text-slate-400 transition-transform duration-200 ${activeSection === 'update' ? 'rotate-180' : ''}`}
@@ -1443,7 +1443,7 @@ export function SettingsPage() {
           <div className="space-y-3 border-t border-slate-800/80 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="font-mono text-[11px] text-slate-400">
-                当前版本：v{upd.currentVersion || '0.1.13'} · 更新源：GitHub Releases (sky-wzt/LaboLab)
+                当前版本：v{upd.currentVersion || '0.1.14'} · 更新源：GitHub Releases (sky-wzt/LaboLab)
               </p>
           {desktopUpdater ? (
             <div className="flex items-center gap-2">

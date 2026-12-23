@@ -6,6 +6,14 @@ export interface ReleaseNoteEntry {
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
   {
+    version: '0.1.14',
+    date: '2026-12-23',
+    highlights: [
+      '单次活动时序图引入 Intervals.icu 风格断点处理：默认折叠自动暂停/等红灯停表空白段，并对单通道短暂掉点平滑桥接（支持一键切换「连续曲线 / 含停表」），区间刷选依然精准映射真实秒级时间',
+      '优化活动时序图悬停 Tooltip：合并重复时间戳为单行表头，并修复功率、心率、踏频、海拔圆点色标与曲线严格一致',
+    ],
+  },
+  {
     version: '0.1.13',
     date: '2026-12-23',
     highlights: [

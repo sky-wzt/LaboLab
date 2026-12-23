@@ -2,6 +2,16 @@
 
 All notable changes to **LABOLAB** are documented in this file.
 
+## [0.1.14] - 2026-12-23
+
+### Changed
+- **单次活动时序图 Intervals.icu 风格断点处理**：默认折叠全传感器为空的停表暂停段并开启 `connectNulls` 平滑桥接短暂掉点，同时新增「连续曲线 / 含停表」一键切换开关。
+
+### Fixed
+- **修复活动时序图 Tooltip 重复时间与色标错位**：自定义统一 `formatter` 顶部仅显示一次时间/距离，各通道圆点颜色与对应曲线严格一致。
+
+---
+
 ## [0.1.13] - 2026-12-23
 
 ### Added

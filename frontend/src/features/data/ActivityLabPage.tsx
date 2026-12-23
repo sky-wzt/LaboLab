@@ -44,6 +44,7 @@ export function ActivityLabPage() {
 
   const [smooth, setSmooth] = useState(3)
   const [xAxisMode, setXAxisMode] = useState<'time' | 'distance'>('time')
+  const [hidePauses, setHidePauses] = useState(true)
   const [lanes, setLanes] = useState({
     power: true,
     wprime: false,
@@ -144,8 +145,44 @@ export function ActivityLabPage() {
     }
     const chart = chartInstRef.current
     const s = streamData.streams
-    const elapsed = s.elapsed_sec as number[]
-    const distKm = (s.distance_km || []) as (number | null)[]
+    const rawElapsed = s.elapsed_sec as number[]
+    const rawDistKm = (s.distance_km || []) as (number | null)[]
+    const rawPower = (s.power || []) as (number | null)[]
+    const rawHr = (s.heart_rate || []) as (number | null)[]
+    const rawCadence = (s.cadence || []) as (number | null)[]
+    const rawAlt = (s.altitude || []) as (number | null)[]
+    const rawSpeed = (s.speed_kph || []) as (number | null)[]
+    const rawWPrime = (s.w_prime_bal || []) as (number | null)[]
+
+    // Intervals.icu-style gap handling: by default fold out full pause/auto-pause gaps where all sensors are null
+    let keptIdx: number[]
+    if (hidePauses) {
+      keptIdx = []
+      for (let i = 0; i < rawElapsed.length; i++) {
+        if (
+          rawPower[i] != null ||
+          rawHr[i] != null ||
+          rawCadence[i] != null ||
+          rawAlt[i] != null ||
+          rawSpeed[i] != null
+        ) {
+          keptIdx.push(i)
+        }
+      }
+      if (keptIdx.length === 0) keptIdx = rawElapsed.map((_, i) => i)
+    } else {
+      keptIdx = rawElapsed.map((_, i) => i)
+    }
+
+    const pick = <T,>(arr: T[]) => keptIdx.map((i) => arr[i])
+    const elapsed = pick(rawElapsed)
+    const distKm = pick(rawDistKm)
+    const powerArr = pick(rawPower)
+    const hrArr = pick(rawHr)
+    const cadenceArr = pick(rawCadence)
+    const altArr = pick(rawAlt)
+    const wPrimeArr = pick(rawWPrime)
+
     const xLabels =
       xAxisMode === 'time'
         ? elapsed.map((sec) => formatClock(sec))
@@ -166,10 +203,10 @@ export function ActivityLabPage() {
         key: 'power',
         title: '功率 (W)',
         color: '#22d3ee',
-        data: s.power,
+        data: powerArr,
         area: 'rgba(34,211,238,0.16)',
         extra: lanes.wprime
-          ? { name: "W' Bal (J)", color: '#a855f7', data: s.w_prime_bal }
+          ? { name: "W' Bal (J)", color: '#a855f7', data: wPrimeArr }
           : undefined,
       })
     }
@@ -178,7 +215,7 @@ export function ActivityLabPage() {
         key: 'hr',
         title: '心率 (bpm)',
         color: '#f43f5e',
-        data: s.heart_rate,
+        data: hrArr,
         area: 'rgba(244,63,94,0.08)',
       })
     }
@@ -187,7 +224,7 @@ export function ActivityLabPage() {
         key: 'cadence',
         title: '踏频 (rpm)',
         color: '#f59e0b',
-        data: s.cadence,
+        data: cadenceArr,
       })
     }
     if (lanes.altitude) {
@@ -195,12 +232,12 @@ export function ActivityLabPage() {
         key: 'altitude',
         title: '海拔 (m)',
         color: '#64748b',
-        data: s.altitude,
+        data: altArr,
         area: 'rgba(100,116,139,0.22)',
       })
     }
     if (activeLanes.length === 0) {
-      activeLanes.push({ key: 'power', title: '功率 (W)', color: '#22d3ee', data: s.power })
+      activeLanes.push({ key: 'power', title: '功率 (W)', color: '#22d3ee', data: powerArr })
     }
 
     const nLanes = activeLanes.length
@@ -264,6 +301,8 @@ export function ActivityLabPage() {
         xAxisIndex: idx,
         yAxisIndex: yIdxPrimary,
         showSymbol: false,
+        connectNulls: hidePauses,
+        itemStyle: { color: lane.color },
         lineStyle: { width: 1.5, color: lane.color },
         areaStyle: lane.area ? { color: lane.area } : undefined,
         markArea: idx === 0 ? markAreaData : undefined,
@@ -284,6 +323,8 @@ export function ActivityLabPage() {
           xAxisIndex: idx,
           yAxisIndex: yIdxExtra,
           showSymbol: false,
+          connectNulls: hidePauses,
+          itemStyle: { color: lane.extra.color },
           lineStyle: { width: 1.2, type: 'dashed', color: lane.extra.color },
           data: lane.extra.data,
         })
@@ -304,6 +345,28 @@ export function ActivityLabPage() {
           backgroundColor: '#0f131b',
           borderColor: '#1e293b',
           textStyle: { color: '#e2e8f0', fontSize: 11 },
+          formatter: (params: any) => {
+            const list = Array.isArray(params) ? params : [params]
+            if (!list.length) return ''
+            const header = list[0].axisValueLabel || ''
+            const seen = new Set<string>()
+            const rows: string[] = []
+            for (const p of list) {
+              if (!p?.seriesName || seen.has(p.seriesName)) continue
+              seen.add(p.seriesName)
+              const val = p.value != null && p.value !== '' ? p.value : '--'
+              rows.push(
+                `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:3px;">` +
+                  `<span style="display:inline-flex;align-items:center;gap:6px;">` +
+                    `<span style="width:7px;height:7px;border-radius:50%;background:${p.color};display:inline-block;"></span>` +
+                    `<span style="opacity:0.85;">${p.seriesName}</span>` +
+                  `</span>` +
+                  `<span style="font-family:monospace;font-weight:600;">${val}</span>` +
+                `</div>`
+              )
+            }
+            return `<div style="min-width:136px;"><div style="font-family:monospace;font-weight:600;margin-bottom:4px;opacity:0.9;">${header}</div>${rows.join('')}</div>`
+          },
         },
         toolbox: {
           right: 12,
@@ -359,7 +422,7 @@ export function ActivityLabPage() {
     const onResize = () => chart.resize()
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
-  }, [streamData, lanes, xAxisMode, sliceRange])
+  }, [streamData, lanes, xAxisMode, hidePauses, sliceRange])
 
   // Build single-ride route item for Gaode City-Map CompositeRouteMap
   const singleRouteItems = useMemo<CompositeRouteItem[]>(() => {
@@ -668,6 +731,18 @@ export function ActivityLabPage() {
                   距离轴
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => setHidePauses((v) => !v)}
+                title={hidePauses ? '当前已折叠停表断点并平滑桥接掉点（Intervals.icu 模式）' : '当前显示原始停表空白段'}
+                className={`rounded-md border px-2 py-0.5 transition ${
+                  hidePauses
+                    ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                    : 'border-slate-800 bg-[#090b10] text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {hidePauses ? '连续曲线' : '含停表'}
+              </button>
               <div className="flex items-center gap-0.5">
                 <span className="text-slate-500 mr-1">平滑:</span>
                 {[1, 3, 10, 30].map((v) => (
