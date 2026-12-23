@@ -6,6 +6,14 @@ export interface ReleaseNoteEntry {
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
   {
+    version: '0.1.13',
+    date: '2026-12-23',
+    highlights: [
+      '骑行台「追剧精简」模式支持上下拖拽无级调整顶部数据卡片大小（44px–144px），核心数字、单位与图标随高度实时等比缩放（19px–46px），自动记忆高度且双击把手一键恢复默认',
+      '拖拽期间自动隔离下方视频 webview/iframe 指针事件，调整过程丝滑不断触',
+    ],
+  },
+  {
     version: '0.1.12',
     date: '2026-12-23',
     highlights: [

@@ -33,6 +33,10 @@ const VIDEO_PRESETS = [
 ] as const
 
 const CINEMA_URL_KEY = 'labolab_trainer_cinema_url_v1'
+const CINEMA_HUD_HEIGHT_KEY = 'labolab_cinema_hud_height_v1'
+const MIN_HUD_HEIGHT = 44
+const DEFAULT_HUD_HEIGHT = 54
+const MAX_HUD_HEIGHT = 144
 const DEFAULT_WEB_DEMO_URL = 'https://player.bilibili.com/player.html?bvid=BV1GJ411x7h7&high_quality=1&danmaku=0&autoplay=0'
 
 /** Convert pasted Bilibili / YouTube watch URLs into clean embeddable player URLs for web mode */
@@ -137,6 +141,18 @@ export function CinemaModeView({
   const isDesktop = Boolean((window as any).labolabDesktop?.isDesktopApp)
   const [fullscreen, setFullscreen] = useState(false)
   const [showAddressBar, setShowAddressBar] = useState(true)
+  const [hudHeight, setHudHeight] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(CINEMA_HUD_HEIGHT_KEY))
+      if (Number.isFinite(saved) && saved >= MIN_HUD_HEIGHT && saved <= MAX_HUD_HEIGHT) {
+        return Math.round(saved)
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_HUD_HEIGHT
+  })
+  const [resizing, setResizing] = useState(false)
   const [urlInput, setUrlInput] = useState<string>(() => {
     try {
       const saved = localStorage.getItem(CINEMA_URL_KEY)
@@ -172,6 +188,50 @@ export function CinemaModeView({
 
   const webResolved = toSmartEmbedUrl(activeUrl)
 
+  const startResizeHud = (e: React.MouseEvent) => {
+    e.preventDefault()
+    const startY = e.clientY
+    const startH = hudHeight
+    setResizing(true)
+
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(MIN_HUD_HEIGHT, Math.min(MAX_HUD_HEIGHT, Math.round(startH + (ev.clientY - startY))))
+      setHudHeight(next)
+    }
+    const onUp = (ev: MouseEvent) => {
+      const finalH = Math.max(MIN_HUD_HEIGHT, Math.min(MAX_HUD_HEIGHT, Math.round(startH + (ev.clientY - startY))))
+      setHudHeight(finalH)
+      setResizing(false)
+      try {
+        localStorage.setItem(CINEMA_HUD_HEIGHT_KEY, String(finalH))
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  const resetHudHeight = () => {
+    setHudHeight(DEFAULT_HUD_HEIGHT)
+    try {
+      localStorage.setItem(CINEMA_HUD_HEIGHT_KEY, String(DEFAULT_HUD_HEIGHT))
+    } catch {
+      // ignore
+    }
+  }
+
+  // Smooth typographic scaling based on current HUD card height
+  const hudScale = (hudHeight - MIN_HUD_HEIGHT) / (MAX_HUD_HEIGHT - MIN_HUD_HEIGHT)
+  const numPx = Math.round(19 + hudScale * 27)
+  const unitPx = Math.round(10 + hudScale * 5)
+  const iconPx = Math.round(14 + hudScale * 10)
+  const barPx = Math.round(20 + hudScale * 28)
+  const clockPx = Math.round(12 + hudScale * 10)
+
   return (
     <div
       className={
@@ -180,27 +240,39 @@ export function CinemaModeView({
           : 'flex h-[calc(100vh-118px)] min-h-[540px] flex-col overflow-hidden rounded-2xl border border-slate-800/80 bg-[#090b10] shadow-lg'
       }
     >
-      {/* Top Compact Single-Strip Telemetry HUD (no redundant labels — icons, color & units speak) */}
-      <div className="relative shrink-0 border-b border-slate-800/90 bg-[#0d1118] px-3.5 py-2 text-slate-100">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+      {/* Top Resizable Single-Strip Telemetry HUD (drag bottom handle to scale card & typography) */}
+      <div
+        className="relative flex shrink-0 items-center bg-[#0d1118] px-4 text-slate-100 select-none"
+        style={{ height: `${hudHeight}px` }}
+      >
+        <div className="flex w-full items-center justify-between gap-3">
           {/* Core Live Metrics Strip */}
           <div className="flex flex-wrap items-center gap-3.5 sm:gap-5">
             {/* Power + Zone + Quick ERG +/- */}
             <div className="flex items-center gap-2" title={`功率 (${pZone.id} ${pZone.name})`}>
-              <span className="h-5 w-1 rounded-full" style={{ backgroundColor: pZone.color }} />
-              <Zap className="h-3.5 w-3.5 shrink-0 text-[#FC4C02]" />
+              <span
+                className="w-1 rounded-full transition-[height] duration-75"
+                style={{ height: `${barPx}px`, backgroundColor: pZone.color }}
+              />
+              <Zap className="shrink-0 text-[#FC4C02]" style={{ width: iconPx, height: iconPx }} />
               <div className="flex items-baseline gap-1 font-mono tabular-nums">
-                <span className="text-xl font-bold leading-none text-white">{shownPower ?? '--'}</span>
-                <span className="text-[10px] text-slate-400">W</span>
+                <span className="font-bold leading-none text-white" style={{ fontSize: `${numPx}px` }}>
+                  {shownPower ?? '--'}
+                </span>
+                <span className="text-slate-400" style={{ fontSize: `${unitPx}px` }}>W</span>
               </div>
               <span
-                className="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
-                style={{ backgroundColor: `${pZone.color}22`, color: pZone.color }}
+                className="rounded px-1.5 py-0.5 font-mono font-semibold"
+                style={{
+                  fontSize: `${Math.max(10, unitPx)}px`,
+                  backgroundColor: `${pZone.color}22`,
+                  color: pZone.color,
+                }}
               >
                 {pZone.id}
               </span>
               {controlMode === 'erg' && (
-                <div className="flex items-center gap-0.5 rounded-lg border border-slate-700/80 bg-[#141923] px-1 py-0.5 font-mono text-[10px]">
+                <div className="flex items-center gap-0.5 rounded-lg border border-slate-700/80 bg-[#141923] px-1 py-0.5 font-mono text-[11px]">
                   <button
                     type="button"
                     onClick={() => onAdjustErg(-5)}
@@ -222,45 +294,52 @@ export function CinemaModeView({
               )}
             </div>
 
-            <div className="h-4 w-px bg-slate-800" />
+            <div className="w-px bg-slate-800" style={{ height: `${Math.round(barPx * 0.78)}px` }} />
 
             {/* Heart Rate */}
             <div className="flex items-center gap-1.5" title={`心率 (${hZone.id})`}>
-              <Heart className="h-3.5 w-3.5 shrink-0 fill-rose-500 text-rose-500" />
+              <Heart className="shrink-0 fill-rose-500 text-rose-500" style={{ width: iconPx, height: iconPx }} />
               <div className="flex items-baseline gap-1 font-mono tabular-nums">
-                <span className="text-xl font-bold leading-none text-rose-400">{liveHr ?? '--'}</span>
-                <span className="text-[10px] text-slate-400">bpm</span>
+                <span className="font-bold leading-none text-rose-400" style={{ fontSize: `${numPx}px` }}>
+                  {liveHr ?? '--'}
+                </span>
+                <span className="text-slate-400" style={{ fontSize: `${unitPx}px` }}>bpm</span>
               </div>
             </div>
 
-            <div className="h-4 w-px bg-slate-800" />
+            <div className="w-px bg-slate-800" style={{ height: `${Math.round(barPx * 0.78)}px` }} />
 
             {/* Cadence */}
             <div className="flex items-center gap-1.5" title="踏频">
-              <Gauge className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <Gauge className="shrink-0 text-amber-400" style={{ width: iconPx, height: iconPx }} />
               <div className="flex items-baseline gap-1 font-mono tabular-nums">
-                <span className="text-xl font-bold leading-none text-amber-300">{liveCadence ?? '--'}</span>
-                <span className="text-[10px] text-slate-400">rpm</span>
+                <span className="font-bold leading-none text-amber-300" style={{ fontSize: `${numPx}px` }}>
+                  {liveCadence ?? '--'}
+                </span>
+                <span className="text-slate-400" style={{ fontSize: `${unitPx}px` }}>rpm</span>
               </div>
             </div>
 
-            <div className="h-4 w-px bg-slate-800" />
+            <div className="w-px bg-slate-800" style={{ height: `${Math.round(barPx * 0.78)}px` }} />
 
             {/* Speed */}
             <div className="flex items-center gap-1.5" title="速度">
-              <Activity className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+              <Activity className="shrink-0 text-sky-400" style={{ width: iconPx, height: iconPx }} />
               <div className="flex items-baseline gap-1 font-mono tabular-nums">
-                <span className="text-xl font-bold leading-none text-sky-300">
+                <span className="font-bold leading-none text-sky-300" style={{ fontSize: `${numPx}px` }}>
                   {liveSpeedKph != null ? liveSpeedKph.toFixed(1) : '--'}
                 </span>
-                <span className="text-[10px] text-slate-400">km/h</span>
+                <span className="text-slate-400" style={{ fontSize: `${unitPx}px` }}>km/h</span>
               </div>
             </div>
 
-            <div className="hidden h-4 w-px bg-slate-800 xl:block" />
+            <div className="hidden w-px bg-slate-800 xl:block" style={{ height: `${Math.round(barPx * 0.78)}px` }} />
 
             {/* Clock / Distance / kJ */}
-            <div className="hidden items-center gap-3 font-mono text-xs tabular-nums text-slate-300 xl:flex">
+            <div
+              className="hidden items-center gap-3 font-mono tabular-nums text-slate-300 xl:flex"
+              style={{ fontSize: `${clockPx}px` }}
+            >
               <span className="font-semibold text-white" title="计时">{formatClock(elapsedSec)}</span>
               <span title="距离">{(distanceM / 1000).toFixed(1)} km</span>
               <span className="text-slate-400" title="做功">{Math.round(workKj)} kJ</span>
@@ -391,6 +470,24 @@ export function CinemaModeView({
         )}
       </div>
 
+      {/* Vertical Drag-to-Resize Handle (drag up/down to scale HUD card, double-click to reset) */}
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        onMouseDown={startResizeHud}
+        onDoubleClick={resetHudHeight}
+        title="上下拖动调整数据栏大小 · 双击恢复默认"
+        className={`group flex h-2 shrink-0 cursor-row-resize items-center justify-center border-b border-slate-800/90 transition-colors ${
+          resizing ? 'bg-[#FC4C02]/15' : 'bg-[#0d1118] hover:bg-slate-800/40'
+        }`}
+      >
+        <span
+          className={`h-[3px] w-10 rounded-full transition-colors ${
+            resizing ? 'bg-[#FC4C02]' : 'bg-slate-700/80 group-hover:bg-[#FC4C02]'
+          }`}
+        />
+      </div>
+
       {/* Collapsible Video Site Bar */}
       {showAddressBar && (
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-800/80 bg-[#11151e] px-3 py-2 text-xs">
@@ -453,6 +550,8 @@ export function CinemaModeView({
 
       {/* Main Merged Video Viewport */}
       <div className="relative min-h-0 flex-1 bg-black">
+        {/* Transparent drag shield prevents webview/iframe from swallowing pointer events during resize */}
+        {resizing && <div className="absolute inset-0 z-50 cursor-row-resize" />}
         {isDesktop ? (
           /* Electron native webview: full Chrome engine, supports Bilibili/YouTube/iQiyi/Tencent login & 4K playback */
           <webview
