@@ -2,6 +2,17 @@
 
 All notable changes to **LABOLAB** are documented in this file.
 
+## [0.1.12] - 2026-12-23
+
+### Added
+- **骑行台「追剧精简」模式 (`CinemaModeView`)**：新增顶部单条极简实时数据 HUD（功率/分区/ERG 快捷微调、心率、踏频、速度、计时/距离/做功与 3px 课程间歇进度条），下方 90%+ 区域与视频网站合屏展示，支持全屏追剧与一键收起视频地址栏。
+- **Electron 原生 `<webview>` 视频分屏支持**：在 `desktop/main.cjs` 启用 `webviewTag` 与 `persist:labolab-media` 持久分区，桌面端可直接登录观看 B站 / YouTube / 腾讯视频 / 爱奇艺 / 优酷 / 抖音网页版；网页版自动将 B站 BV / YouTube 链接转为高清内嵌播放器。
+
+### Changed
+- **全站 UI 极简美化**：新增设计规则 `ui-design-principles.md`（"Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining."），精简骑行台驾驶舱、蓝牙配对中心、课程工作台与设置页手风琴标题下的冗余副标题与说明文案。
+
+---
+
 ## [0.1.11] - 2026-12-23
 
 ### Added

@@ -106,16 +106,11 @@ export function SensorPairingModal({
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#FC4C02] text-white shadow-sm">
               <Bluetooth className="h-5 w-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-slate-900">蓝牙传感器配对中心</h2>
-                <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-700">
-                  {connectedCount}/4 通道就绪
-                </span>
-              </div>
-              <p className="text-xs text-slate-500">
-                一站式直连智能骑行台、心率带与功率计；连接 FTMS 骑行台后自动联动功率、可控阻力与踏频
-              </p>
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-base font-bold text-slate-900">蓝牙传感器配对</h2>
+              <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-700">
+                {connectedCount}/4 就绪
+              </span>
             </div>
           </div>
           <button

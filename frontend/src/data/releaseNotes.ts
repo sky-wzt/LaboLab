@@ -6,6 +6,15 @@ export interface ReleaseNoteEntry {
 
 export const RELEASE_NOTES: ReleaseNoteEntry[] = [
   {
+    version: '0.1.12',
+    date: '2026-12-23',
+    highlights: [
+      '骑行台新增「追剧精简」模式：顶部单条高密度数据栏（功率/功率区/ERG ±5W 微调、心率、踏频、速度、计时距离做功与 3px 课程进度条），下方 90%+ 画面与视频网站合并，支持一键全屏沉浸追剧与隐藏地址栏',
+      'Windows 桌面端开启原生 webview 媒体容器（持久化登录态），可直接内置浏览并登录哔哩哔哩、YouTube、腾讯视频、爱奇艺、优酷与抖音网页版，边踩台边看剧且全程不断蓝牙',
+      '确立极简 UI 设计准则并精简全站冗余副标题与说明文案（骑行台驾驶舱、蓝牙配对弹窗、课程工作台、设置页手风琴统一等高对齐），界面更清爽高级',
+    ],
+  },
+  {
     version: '0.1.11',
     date: '2026-12-23',
     highlights: [

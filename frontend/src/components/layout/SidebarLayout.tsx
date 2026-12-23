@@ -335,9 +335,9 @@ export function SidebarLayout() {
           }`}
         >
           {!collapsed && (
-            <div className="flex min-w-0 items-center gap-1.5 pl-1">
-              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
-              <span className="truncate">Local-First · 本地归档</span>
+            <div className="flex min-w-0 items-center gap-1.5 pl-1" title="数据全部本地存储">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+              <span className="truncate font-mono text-[10px] text-slate-500">LOCAL</span>
             </div>
           )}
           <button

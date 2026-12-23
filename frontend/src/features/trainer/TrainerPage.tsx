@@ -22,6 +22,7 @@ import {
   FlaskConical,
   X,
   BookOpen,
+  Tv,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatClock } from '@/lib/format'
@@ -30,6 +31,7 @@ import { WorkoutChartSvg } from '@/components/WorkoutChartSvg'
 import { SensorPairingModal } from './SensorPairingModal'
 import { useTrainerSession } from './TrainerContext'
 import { WorkoutsStudio } from '@/features/workouts/WorkoutsPage'
+import { CinemaModeView } from './CinemaModeView'
 
 const POWER_ZONES = [
   { id: 'Z1', name: '积极恢复', maxPct: 55, color: '#94A3B8' },
@@ -63,9 +65,12 @@ export function TrainerPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const qc = useQueryClient()
   const [pairingOpen, setPairingOpen] = useState(false)
-  const [activeTab, setActiveTab] = useState<'cockpit' | 'workouts'>(() =>
-    searchParams.get('tab') === 'workouts' ? 'workouts' : 'cockpit'
-  )
+  const [activeTab, setActiveTab] = useState<'cockpit' | 'cinema' | 'workouts'>(() => {
+    const t = searchParams.get('tab')
+    if (t === 'workouts') return 'workouts'
+    if (t === 'cinema') return 'cinema'
+    return 'cockpit'
+  })
 
   const {
     bleSupported,
@@ -120,7 +125,7 @@ export function TrainerPage() {
     handleReset,
   } = useTrainerSession()
 
-  // Deep-link from Calendar or /workouts redirect: /trainer?workoutId=123 or /trainer?tab=workouts
+  // Deep-link from Calendar or /workouts redirect: /trainer?workoutId=123 or /trainer?tab=workouts|cinema
   useEffect(() => {
     const wid = searchParams.get('workoutId')
     const tab = searchParams.get('tab')
@@ -130,14 +135,16 @@ export function TrainerPage() {
       setActiveTab('cockpit')
     } else if (tab === 'workouts') {
       setActiveTab('workouts')
+    } else if (tab === 'cinema') {
+      setActiveTab('cinema')
     }
   }, [searchParams, setSelectedWorkoutId, setControlMode])
 
-  const switchTab = (next: 'cockpit' | 'workouts') => {
+  const switchTab = (next: 'cockpit' | 'cinema' | 'workouts') => {
     setActiveTab(next)
     const p = new URLSearchParams(searchParams)
-    if (next === 'workouts') {
-      p.set('tab', 'workouts')
+    if (next === 'workouts' || next === 'cinema') {
+      p.set('tab', next)
     } else {
       p.delete('tab')
     }
@@ -320,6 +327,17 @@ export function TrainerPage() {
             </button>
             <button
               type="button"
+              onClick={() => switchTab('cinema')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+                activeTab === 'cinema'
+                  ? 'bg-[#FC4C02] text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Tv className="h-3.5 w-3.5" /> 追剧精简
+            </button>
+            <button
+              type="button"
               onClick={() => switchTab('workouts')}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
                 activeTab === 'workouts'
@@ -461,14 +479,42 @@ export function TrainerPage() {
 
       {activeTab === 'workouts' ? (
         <WorkoutsStudio embedded onLaunchWorkout={handleLaunchWorkout} />
+      ) : activeTab === 'cinema' ? (
+        <CinemaModeView
+          shownPower={shownPower}
+          liveHr={liveHr}
+          liveCadence={liveCadence}
+          liveSpeedKph={liveSpeedKph}
+          elapsedSec={elapsedSec}
+          distanceM={distanceM}
+          workKj={workKj}
+          pZone={pZone}
+          hZone={hZone}
+          controlMode={controlMode}
+          effectiveErgTarget={effectiveErgTarget}
+          onAdjustErg={(delta) => setTargetWatts((w) => Math.max(50, Math.min(800, w + delta)))}
+          anySensorActive={anySensorActive}
+          demoMode={demoMode}
+          onToggleDemo={() => setDemoMode((v) => !v)}
+          onOpenPairing={() => setPairingOpen(true)}
+          sessionState={sessionState}
+          onStartResume={handleStartResume}
+          onPause={() => setSessionState('paused')}
+          onSave={() => saveMut.mutate()}
+          onReset={handleReset}
+          saving={saveMut.isPending}
+          canSave={samples.length >= 5}
+          activeStepInfo={activeStepInfo}
+          onExitCinema={() => switchTab('cockpit')}
+        />
       ) : (
         <>
           {/* Wahoo-Style Big-Digit Primary Telemetry Grid */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
         <div className="relative overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f131b] p-5 md:col-span-4">
           <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              <Heart className="h-4 w-4 text-rose-500" /> 心率 (HEART RATE)
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-400">
+              <Heart className="h-4 w-4 text-rose-500" /> 心率
             </span>
             <span
               className="rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold"
@@ -497,8 +543,8 @@ export function TrainerPage() {
 
         <div className="relative overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0f131b] p-5 md:col-span-5">
           <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              <Zap className="h-4 w-4 text-[#FC4C02]" /> 功率 (POWER)
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-400">
+              <Zap className="h-4 w-4 text-[#FC4C02]" /> 功率
             </span>
             <div className="flex items-center gap-2">
               <button

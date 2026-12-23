@@ -454,7 +454,7 @@ export function SettingsPage() {
   const desktopUpdater = (window as any).labolabDesktop?.updater
   const [upd, setUpd] = useState<any>({
     status: 'idle',
-    currentVersion: '0.1.11',
+    currentVersion: '0.1.12',
     progress: 0,
     message: '',
   })
@@ -1205,10 +1205,7 @@ export function SettingsPage() {
         >
           <div className="flex items-center gap-2.5">
             <Activity className="h-4 w-4 shrink-0 text-cyan-400" />
-            <div>
-              <div className="text-sm font-semibold text-white">生理基准时间轴</div>
-              <div className="text-[11px] text-slate-500">FTP / CP / W' / 心率阈值 / 体重历史记录</div>
-            </div>
+            <div className="text-sm font-semibold text-white">生理基准时间轴</div>
           </div>
           <div className="flex items-center gap-2.5">
             {latestProfile && (
@@ -1308,10 +1305,7 @@ export function SettingsPage() {
         >
           <div className="flex items-center gap-2.5">
             <SlidersHorizontal className="h-4 w-4 shrink-0 text-amber-400" />
-            <div>
-              <div className="text-sm font-semibold text-white">数据摄入与导出策略</div>
-              <div className="text-[11px] text-slate-500">GCJ-02 纠偏白名单 · .fit 课表导出容差与斜坡模式</div>
-            </div>
+            <div className="text-sm font-semibold text-white">数据摄入与导出策略</div>
           </div>
           <div className="flex items-center gap-2.5">
             <span className="hidden rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-amber-300 sm:inline">
@@ -1380,10 +1374,7 @@ export function SettingsPage() {
         >
           <div className="flex items-center gap-2.5">
             <HardDrive className="h-4 w-4 shrink-0 text-cyan-400" />
-            <div>
-              <div className="text-sm font-semibold text-white">本地数据目录与存储占用</div>
-              <div className="text-[11px] text-slate-500">SQLite 元数据 · Parquet 1Hz 时序 · 原始归档</div>
-            </div>
+            <div className="text-sm font-semibold text-white">本地数据目录与存储占用</div>
           </div>
           <div className="flex items-center gap-2.5">
             <span className="hidden rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-300 sm:inline">
@@ -1432,10 +1423,7 @@ export function SettingsPage() {
         >
           <div className="flex items-center gap-2.5">
             <DownloadCloud className="h-4 w-4 shrink-0 text-emerald-400" />
-            <div>
-              <div className="text-sm font-semibold text-white">软件更新与诊断</div>
-              <div className="text-[11px] text-slate-500">GitHub Releases 自动升级与运行环境信息</div>
-            </div>
+            <div className="text-sm font-semibold text-white">软件更新与诊断</div>
           </div>
           <div className="flex items-center gap-2.5">
             <span className="rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-cyan-300">
@@ -1443,7 +1431,7 @@ export function SettingsPage() {
                 ? `有新版本 v${upd.availableVersion}`
                 : upd.status === 'downloaded'
                   ? '已就绪 · 待重启'
-                  : `v${upd.currentVersion || '0.1.11'}`}
+                  : `v${upd.currentVersion || '0.1.12'}`}
             </span>
             <ChevronDown
               className={`h-4 w-4 text-slate-400 transition-transform duration-200 ${activeSection === 'update' ? 'rotate-180' : ''}`}
@@ -1455,7 +1443,7 @@ export function SettingsPage() {
           <div className="space-y-3 border-t border-slate-800/80 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="font-mono text-[11px] text-slate-400">
-                当前版本：v{upd.currentVersion || '0.1.11'} · 更新源：GitHub Releases (sky-wzt/LaboLab)
+                当前版本：v{upd.currentVersion || '0.1.12'} · 更新源：GitHub Releases (sky-wzt/LaboLab)
               </p>
           {desktopUpdater ? (
             <div className="flex items-center gap-2">

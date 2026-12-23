@@ -318,10 +318,6 @@ export function WorkoutsStudio({ embedded = false, onLaunchWorkout }: WorkoutsSt
             <Plus className="h-3.5 w-3.5" /> 新建 ICU 课表
           </button>
         </div>
-
-        <div className="text-[11px] text-slate-400">
-          支持 Intervals.icu 原生课表语言编写 · 双向同步 ICU 日历/课表库 · 一键直连智能骑行台 ERG 开骑
-        </div>
       </div>
 
       {notice && (
