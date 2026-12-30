@@ -106,7 +106,7 @@ export interface CalendarItem {
   id: number
   target_date: string
   end_date: string | null
-  item_type: 'workout' | 'race' | 'note' | 'block'
+  item_type: 'workout' | 'race' | 'note' | 'block' | 'sick' | 'injured' | 'holiday' | 'season' | 'target'
   title: string
   description: string | null
   dsl_text: string | null
@@ -115,6 +115,7 @@ export interface CalendarItem {
   planned_np: number | null
   planned_if: number | null
   planned_tss: number
+  distance_target_km?: number | null
   linked_activity_id: number | null
   linked_activity: ActivitySummary | null
   compliance_pct: number | null
@@ -136,6 +137,17 @@ export interface WeeklyRollup {
   ctl_end: number
   ramp_rate: number
   ramp_warning: boolean
+  target_duration_sec?: number
+  target_tss?: number
+  target_distance_km?: number
+  zone_secs?: number[]
+  tid?: {
+    tid_type: string
+    polarization_index: number | null
+    s1_pct: number
+    s2_pct: number
+    s3_pct: number
+  }
 }
 
 export interface GarageComponent {
@@ -736,5 +748,117 @@ export const api = {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+    }),
+
+  // v0.2.0 Intervals.icu-grade deep analytics & tools
+  getActivityAnalysisV2: (id: number, excludeWarmupPct = 0) =>
+    request<any>(`/api/activities/${id}/analysis?exclude_warmup_pct=${excludeWarmupPct}`),
+
+  saveActivityIntervals: (
+    id: number,
+    body: {
+      intervals?: Array<{ index?: number; type: string; label: string; start_sec: number; end_sec: number }>
+      reset?: boolean
+    }
+  ) =>
+    request<any>(`/api/activities/${id}/intervals`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+
+  cleanActivity: (
+    id: number,
+    body: {
+      fix_power_spikes?: boolean
+      max_power_w?: number
+      fix_hr_spikes?: boolean
+      max_hr_bpm?: number
+      ignore_parts?: Array<{ start_sec: number; end_sec: number; channels: string[] }>
+      crop_start_sec?: number
+      crop_end_sec?: number
+    }
+  ) =>
+    request<any>(`/api/activities/${id}/clean`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+
+  extractWorkoutFromActivity: (id: number, body?: { title?: string; category?: string }) =>
+    request<any>(`/api/activities/${id}/extract-workout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    }),
+
+  getMultiPeriodPowerCurves: (preloadKj = 0, scope: 'all' | 'indoor' | 'outdoor' = 'all') =>
+    request<any>(`/api/fitness/power-curves?preload_kj=${preloadKj}&scope=${scope}`),
+
+  saveWellnessCheckin: (
+    day: string,
+    body: {
+      weight_kg?: number
+      resting_hr?: number
+      hrv_ms?: number
+      sleep_score?: number
+      soreness?: number
+      fatigue?: number
+      stress_avg?: number
+      mood?: number
+      motivation?: number
+      hydration?: number
+      notes?: string
+      push_icu?: boolean
+    }
+  ) =>
+    request<any>(`/api/fitness/wellness/${day}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+
+  getSeasons: () => request<{ seasons: Array<{ name: string; start: string; end: string }> }>('/api/settings/seasons'),
+
+  saveSeasons: (seasons: Array<{ name: string; start: string; end: string }>) =>
+    request<any>('/api/settings/seasons', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seasons }),
+    }),
+
+  getTotals: (params?: { start?: string; end?: string; scope?: 'all' | 'indoor' | 'outdoor'; sport_scope?: 'cycling' | 'all' }) => {
+    const q = new URLSearchParams()
+    if (params?.start) q.set('start', params.start)
+    if (params?.end) q.set('end', params.end)
+    if (params?.scope) q.set('scope', params.scope)
+    if (params?.sport_scope) q.set('sport_scope', params.sport_scope)
+    return request<any>(`/api/analytics/totals?${q.toString()}`)
+  },
+
+  comparePeriods: (params: {
+    start_a: string
+    end_a: string
+    start_b: string
+    end_b: string
+    label_a?: string
+    label_b?: string
+  }) => {
+    const q = new URLSearchParams({
+      start_a: params.start_a,
+      end_a: params.end_a,
+      start_b: params.start_b,
+      end_b: params.end_b,
+      label_a: params.label_a || '周期 A',
+      label_b: params.label_b || '周期 B',
+    })
+    return request<any>(`/api/analytics/compare-periods?${q.toString()}`)
+  },
+
+  compareActivities: (activityIds: number[], axis: 'time' | 'distance' = 'time') =>
+    request<any>('/api/analytics/compare-activities', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ activity_ids: activityIds, axis }),
     }),
 }

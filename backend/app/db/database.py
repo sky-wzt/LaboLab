@@ -277,6 +277,16 @@ DEFAULT_SETTINGS = {
     "fit_export_ramp_mode": "split_steps",
     "pmtiles_path": "",
     "week_start_day": "monday",
+    "power_spike_threshold_pct": "30",
+    "seasons_json": json.dumps(
+        [
+            {"name": "2026 Q1", "start": "2026-01-01", "end": "2026-03-31"},
+            {"name": "2026 Q2", "start": "2026-04-01", "end": "2026-06-30"},
+            {"name": "2026 Q3", "start": "2026-07-01", "end": "2026-09-30"},
+            {"name": "2026 Q4", "start": "2026-10-01", "end": "2026-12-31"},
+        ],
+        ensure_ascii=False,
+    ),
 }
 
 
@@ -322,6 +332,23 @@ class Database:
                 conn.execute("ALTER TABLE activities ADD COLUMN external_mywhoosh_id TEXT")
             if "external_zwift_id" not in cols:
                 conn.execute("ALTER TABLE activities ADD COLUMN external_zwift_id TEXT")
+            # Idempotent v0.2.0 column migrations on activities
+            for col_name, col_def in [
+                ("custom_intervals_json", "TEXT"),
+                ("ignore_parts_json", "TEXT"),
+                ("extended_metrics_json", "TEXT"),
+                ("skyline_json", "TEXT"),
+            ]:
+                if col_name not in cols:
+                    conn.execute(f"ALTER TABLE activities ADD COLUMN {col_name} {col_def}")
+            # Idempotent v0.2.0 column migrations on physiological_profiles
+            pcols = {r["name"] for r in conn.execute("PRAGMA table_info(physiological_profiles)").fetchall()}
+            if "indoor_ftp_w" not in pcols:
+                conn.execute("ALTER TABLE physiological_profiles ADD COLUMN indoor_ftp_w REAL")
+            # Idempotent v0.2.0 column migrations on calendar_items
+            ccols = {r["name"] for r in conn.execute("PRAGMA table_info(calendar_items)").fetchall()}
+            if "distance_target_km" not in ccols:
+                conn.execute("ALTER TABLE calendar_items ADD COLUMN distance_target_km REAL")
             # Idempotent v0.2.0 column migrations on daily_wellness
             wcols = {r["name"] for r in conn.execute("PRAGMA table_info(daily_wellness)").fetchall()}
             for col_name, col_def in [
@@ -333,6 +360,13 @@ class Database:
                 ("hrv_baseline_high", "REAL"),
                 ("training_readiness", "INTEGER"),
                 ("training_status", "TEXT"),
+                ("weight_kg", "REAL"),
+                ("soreness", "INTEGER"),
+                ("fatigue", "INTEGER"),
+                ("mood", "INTEGER"),
+                ("motivation", "INTEGER"),
+                ("hydration", "INTEGER"),
+                ("notes", "TEXT"),
             ]:
                 if col_name not in wcols:
                     conn.execute(f"ALTER TABLE daily_wellness ADD COLUMN {col_name} {col_def}")

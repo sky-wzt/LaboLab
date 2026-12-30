@@ -25,6 +25,26 @@ import { WorkoutBuilderModal } from './WorkoutBuilderModal'
 import { convertZwoToIcuDsl } from '@/features/workouts/WorkoutsPage'
 
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const SKYLINE_COLORS = ['#64748b', '#3b82f6', '#10b981', '#f59e0b', '#f97316', '#f43f5e', '#a855f7']
+
+function ActivitySkylineBars({ skyline }: { skyline?: Array<{ pct: number; zone: number }> }) {
+  if (!skyline || skyline.length === 0) return null
+  return (
+    <div className="mt-1 flex h-3.5 items-end gap-[1.5px]">
+      {skyline.map((b, i) => (
+        <div
+          key={i}
+          className="flex-1 rounded-t-[1px]"
+          style={{
+            height: `${Math.max(18, Math.min(100, (b.pct / 130) * 100))}%`,
+            backgroundColor: SKYLINE_COLORS[Math.min(6, Math.max(0, (b.zone || 1) - 1))],
+            opacity: 0.85,
+          }}
+        />
+      ))}
+    </div>
+  )
+}
 
 export function CalendarPage() {
   const navigate = useNavigate()
@@ -43,7 +63,15 @@ export function CalendarPage() {
   const [selectedItem, setSelectedItem] = useState<CalendarItem | null>(null)
   const [copyWeekModal, setCopyWeekModal] = useState<{ src: string; target: string; scale: number } | null>(null)
   const [noteModalDate, setNoteModalDate] = useState<string | null>(null)
-  const [noteForm, setNoteForm] = useState({ item_type: 'note', title: '', race_priority: 'A', note_tag: 'fatigue' })
+  const [noteForm, setNoteForm] = useState({
+    item_type: 'note',
+    title: '',
+    race_priority: 'A',
+    note_tag: 'fatigue',
+    planned_tss: '',
+    planned_hours: '',
+    distance_target_km: '',
+  })
 
   // Compute Monday-aligned grid range
   const { startIso, endIso, weeks } = useMemo(() => {
@@ -217,17 +245,44 @@ export function CalendarPage() {
   }
 
   const createNoteMut = useMutation({
-    mutationFn: () =>
-      api.createCalendarItem({
+    mutationFn: () => {
+      const defaultTitles: Record<string, string> = {
+        race: '目标赛事',
+        note: '状态备注',
+        sick: '生病休养',
+        injured: '伤病恢复',
+        holiday: '假期休整',
+        season: '新赛季起点',
+        target: '周训练目标',
+      }
+      return api.createCalendarItem({
         target_date: noteModalDate!,
         item_type: noteForm.item_type,
-        title: noteForm.title || (noteForm.item_type === 'race' ? '目标赛事' : '状态备注'),
+        title: noteForm.title || defaultTitles[noteForm.item_type] || '日历条目',
         race_priority: noteForm.item_type === 'race' ? noteForm.race_priority : undefined,
         note_tag: noteForm.item_type === 'note' ? noteForm.note_tag : undefined,
-      }),
+        planned_tss: noteForm.item_type === 'target' && noteForm.planned_tss ? Number(noteForm.planned_tss) : undefined,
+        planned_duration_sec:
+          noteForm.item_type === 'target' && noteForm.planned_hours
+            ? Math.round(Number(noteForm.planned_hours) * 3600)
+            : undefined,
+        distance_target_km:
+          noteForm.item_type === 'target' && noteForm.distance_target_km
+            ? Number(noteForm.distance_target_km)
+            : undefined,
+      })
+    },
     onSuccess: () => {
       setNoteModalDate(null)
-      setNoteForm({ item_type: 'note', title: '', race_priority: 'A', note_tag: 'fatigue' })
+      setNoteForm({
+        item_type: 'note',
+        title: '',
+        race_priority: 'A',
+        note_tag: 'fatigue',
+        planned_tss: '',
+        planned_hours: '',
+        distance_target_km: '',
+      })
       invalidateAll()
     },
   })
@@ -331,11 +386,22 @@ export function CalendarPage() {
                   const dayItems = itemsByDate[iso] || []
                   const dayActs = actsByDate[iso] || []
 
-                  // Sort priority: race > note > workout
+                  // Sort priority: race > season > sick/injured/holiday > target > note > workout
                   const sortedItems = [...dayItems].sort((a, b) => {
-                    const rank = { race: 0, note: 1, workout: 2, block: 3 }
-                    return rank[a.item_type] - rank[b.item_type]
+                    const rank: Record<string, number> = {
+                      race: 0,
+                      season: 1,
+                      sick: 2,
+                      injured: 2,
+                      holiday: 3,
+                      target: 4,
+                      note: 5,
+                      workout: 6,
+                      block: 7,
+                    }
+                    return (rank[a.item_type] ?? 9) - (rank[b.item_type] ?? 9)
                   })
+                  const dayWell = (calData as any)?.wellness_by_date?.[iso]
 
                   return (
                     <div
@@ -352,13 +418,24 @@ export function CalendarPage() {
                     >
                       {/* Date number + quick add */}
                       <div className="mb-1 flex items-center justify-between">
-                        <span
-                          className={`font-mono text-[11px] ${
-                            isToday ? 'font-bold text-cyan-300' : 'text-slate-400'
-                          }`}
-                        >
-                          {d.getDate()}
-                        </span>
+                        <div className="flex items-center gap-1">
+                          <span
+                            className={`font-mono text-[11px] ${
+                              isToday ? 'font-bold text-cyan-300' : 'text-slate-400'
+                            }`}
+                          >
+                            {d.getDate()}
+                          </span>
+                          {dayWell && (dayWell.hrv_ms || dayWell.sleep_score || dayWell.resting_hr) && (
+                            <span
+                              title={`睡眠 ${dayWell.sleep_score ?? '--'} · HRV ${dayWell.hrv_ms ?? '--'}ms · RHR ${dayWell.resting_hr ?? '--'}`}
+                              className="truncate font-mono text-[9px] text-slate-500"
+                            >
+                              {dayWell.sleep_score ? `Z${dayWell.sleep_score}` : ''}
+                              {dayWell.hrv_ms ? ` · ${Math.round(dayWell.hrv_ms)}` : ''}
+                            </span>
+                          )}
+                        </div>
                         <div className="flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
                           <button
                             title="排入课表"
@@ -409,6 +486,39 @@ export function CalendarPage() {
                               </div>
                             )
                           }
+                          if (it.item_type === 'sick' || it.item_type === 'injured') {
+                            return (
+                              <div
+                                key={it.id}
+                                onClick={() => setSelectedItem(it)}
+                                className="cursor-pointer truncate rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-medium text-rose-300"
+                              >
+                                {it.item_type === 'sick' ? '🤒' : '🩹'} {it.title}
+                              </div>
+                            )
+                          }
+                          if (it.item_type === 'holiday' || it.item_type === 'season') {
+                            return (
+                              <div
+                                key={it.id}
+                                onClick={() => setSelectedItem(it)}
+                                className="cursor-pointer truncate rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
+                              >
+                                {it.item_type === 'season' ? '🚩' : '🌴'} {it.title}
+                              </div>
+                            )
+                          }
+                          if (it.item_type === 'target') {
+                            return (
+                              <div
+                                key={it.id}
+                                onClick={() => setSelectedItem(it)}
+                                className="cursor-pointer truncate rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300"
+                              >
+                                🎯 {it.planned_tss ? `${Math.round(it.planned_tss)}TSS` : it.title}
+                              </div>
+                            )
+                          }
 
                           // Paired Merged Card (Plan + Actual)
                           if (it.linked_activity) {
@@ -440,6 +550,7 @@ export function CalendarPage() {
                                     <span>{formatDuration(act.moving_time_sec)}</span>
                                     <span className="text-amber-300">{Math.round(act.tss ?? 0)} TSS</span>
                                   </div>
+                                  <ActivitySkylineBars skyline={(act as any).skyline} />
                                 </div>
                               </div>
                             )
@@ -483,6 +594,7 @@ export function CalendarPage() {
                               <span>{(a.distance_m / 1000).toFixed(1)}k</span>
                               <span className="text-amber-300">{a.tss != null ? `${Math.round(a.tss)} TSS` : '--'}</span>
                             </div>
+                            <ActivitySkylineBars skyline={(a as any).skyline} />
                           </Link>
                         ))}
                       </div>
@@ -497,9 +609,26 @@ export function CalendarPage() {
                       <span className="font-sans text-slate-400">TSS</span>
                       <span>
                         <span className="text-amber-300">{Math.round(rollup?.actual_tss ?? 0)}</span>
-                        <span className="text-slate-500"> / {Math.round(rollup?.planned_tss ?? 0)}</span>
+                        <span className="text-slate-500">
+                          {' '}
+                          / {Math.round(rollup?.target_tss || rollup?.planned_tss || 0)}
+                        </span>
                       </span>
                     </div>
+                    {(rollup?.target_tss || rollup?.planned_tss || 0) > 0 && (
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className="h-full rounded-full bg-amber-400"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              ((rollup?.actual_tss ?? 0) / Math.max(1, rollup?.target_tss || rollup?.planned_tss || 1)) *
+                                100
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    )}
                     <div className="flex items-center justify-between">
                       <span className="font-sans text-slate-400">时长</span>
                       <span className="text-slate-200">{formatDuration(rollup?.actual_duration_sec)}</span>
@@ -519,6 +648,34 @@ export function CalendarPage() {
                         {(rollup?.ramp_rate ?? 0) >= 0 ? `+${rollup?.ramp_rate ?? 0}` : rollup?.ramp_rate}
                       </span>
                     </div>
+                    {rollup?.zone_secs && rollup.zone_secs.some((v) => v > 0) && (
+                      <div className="pt-0.5">
+                        <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                          {(() => {
+                            const tot = Math.max(1, rollup.zone_secs.reduce((a, b) => a + b, 0))
+                            return rollup.zone_secs.map((s, zi) =>
+                              s > 0 ? (
+                                <div
+                                  key={zi}
+                                  style={{
+                                    width: `${(s / tot) * 100}%`,
+                                    backgroundColor: SKYLINE_COLORS[zi],
+                                  }}
+                                />
+                              ) : null
+                            )
+                          })()}
+                        </div>
+                        {rollup.tid?.tid_type && rollup.tid.tid_type !== '未知' && (
+                          <div className="mt-1 flex items-center justify-between font-sans text-[9px] text-slate-400">
+                            <span>{rollup.tid.tid_type}</span>
+                            <span className="font-mono">
+                              {Math.round(rollup.tid.s1_pct)}/{Math.round(rollup.tid.s2_pct)}/{Math.round(rollup.tid.s3_pct)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Week batch actions */}
@@ -892,37 +1049,48 @@ export function CalendarPage() {
         </div>
       )}
 
-      {/* Race / Note Modal */}
+      {/* Calendar Event Modal (Race / Note / Sick / Injured / Holiday / Season / Target) */}
       {noteModalDate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-sm space-y-4 rounded-xl border border-slate-800 bg-[#0f131b] p-5">
-            <h3 className="text-sm font-semibold text-white">添加赛事或状态备注 ({noteModalDate})</h3>
+          <div className="w-full max-w-md space-y-4 rounded-xl border border-slate-800 bg-[#0f131b] p-5">
+            <h3 className="text-sm font-semibold text-white">新增日历条目 ({noteModalDate})</h3>
             <div className="space-y-3 text-xs">
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setNoteForm({ ...noteForm, item_type: 'note' })}
-                  className={`flex-1 rounded-lg border py-1.5 ${
-                    noteForm.item_type === 'note'
-                      ? 'border-violet-400 bg-violet-500/15 text-violet-200'
-                      : 'border-slate-700 text-slate-400'
-                  }`}
-                >
-                  状态备注
-                </button>
-                <button
-                  onClick={() => setNoteForm({ ...noteForm, item_type: 'race' })}
-                  className={`flex-1 rounded-lg border py-1.5 ${
-                    noteForm.item_type === 'race'
-                      ? 'border-amber-400 bg-amber-500/15 text-amber-200'
-                      : 'border-slate-700 text-slate-400'
-                  }`}
-                >
-                  目标赛事
-                </button>
+              <div className="grid grid-cols-4 gap-1.5">
+                {(
+                  [
+                    ['race', '比赛'],
+                    ['note', '备注'],
+                    ['target', '周目标'],
+                    ['season', '赛季'],
+                    ['sick', '生病'],
+                    ['injured', '受伤'],
+                    ['holiday', '假期'],
+                  ] as const
+                ).map(([k, lbl]) => (
+                  <button
+                    key={k}
+                    onClick={() => setNoteForm({ ...noteForm, item_type: k })}
+                    className={`rounded-lg border py-1.5 transition ${
+                      noteForm.item_type === k
+                        ? 'border-cyan-400 bg-cyan-500/15 text-cyan-200'
+                        : 'border-slate-700 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
               </div>
               <input
                 type="text"
-                placeholder={noteForm.item_type === 'race' ? '如：环青海湖业余组' : '如：感冒休养 / 出差停练'}
+                placeholder={
+                  noteForm.item_type === 'race'
+                    ? '赛事名称'
+                    : noteForm.item_type === 'target'
+                    ? '周目标标题（选填）'
+                    : noteForm.item_type === 'season'
+                    ? '赛季名称（如 2027 Q1）'
+                    : '标题 / 说明'
+                }
                 value={noteForm.title}
                 onChange={(e) => setNoteForm({ ...noteForm, title: e.target.value })}
                 className="w-full rounded-lg border border-slate-700 bg-[#090b10] px-3 py-1.5 text-white"
@@ -937,6 +1105,32 @@ export function CalendarPage() {
                   <option value="B">B 级重要赛事</option>
                   <option value="C">C 级以赛代练</option>
                 </select>
+              )}
+              {noteForm.item_type === 'target' && (
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    type="number"
+                    placeholder="目标 TSS"
+                    value={noteForm.planned_tss}
+                    onChange={(e) => setNoteForm({ ...noteForm, planned_tss: e.target.value })}
+                    className="rounded-lg border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-white"
+                  />
+                  <input
+                    type="number"
+                    step="0.5"
+                    placeholder="目标小时"
+                    value={noteForm.planned_hours}
+                    onChange={(e) => setNoteForm({ ...noteForm, planned_hours: e.target.value })}
+                    className="rounded-lg border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-white"
+                  />
+                  <input
+                    type="number"
+                    placeholder="目标 km"
+                    value={noteForm.distance_target_km}
+                    onChange={(e) => setNoteForm({ ...noteForm, distance_target_km: e.target.value })}
+                    className="rounded-lg border border-slate-700 bg-[#090b10] px-2.5 py-1.5 font-mono text-white"
+                  />
+                </div>
               )}
             </div>
             <div className="flex justify-end gap-2">

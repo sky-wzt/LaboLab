@@ -4,13 +4,17 @@ import json
 import math
 from datetime import date, timedelta
 from typing import Any
+from pathlib import Path
 from urllib.parse import quote
 
+import numpy as np
+import pyarrow.parquet as pq
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.deps import get_db
+from app.engine.metrics import classify_tid, compute_skyline
 from app.engine.workout_dsl import (
     estimate_workout_load,
     format_dsl,
@@ -24,13 +28,16 @@ router = APIRouter(tags=["calendar & workouts"])
 
 class CalendarItemCreate(BaseModel):
     target_date: str
-    item_type: str = "workout"  # workout, race, note, block
+    item_type: str = "workout"  # workout, race, note, block, sick, injured, holiday, season, target
     end_date: str | None = None
     title: str
     description: str | None = None
     source_workout_id: int | None = None
     dsl_text: str | None = None
     steps_json: dict[str, Any] | None = None
+    planned_duration_sec: int | None = None
+    planned_tss: float | None = None
+    distance_target_km: float | None = None
     race_priority: str | None = None
     note_tag: str | None = None
     block_color: str | None = None
@@ -43,6 +50,9 @@ class CalendarItemPatch(BaseModel):
     description: str | None = None
     dsl_text: str | None = None
     steps_json: dict[str, Any] | None = None
+    planned_duration_sec: int | None = None
+    planned_tss: float | None = None
+    distance_target_km: float | None = None
     race_priority: str | None = None
     note_tag: str | None = None
     block_color: str | None = None
@@ -177,7 +187,8 @@ def get_calendar_range(
             """
             SELECT id, title, sport_type, activity_type, start_time, moving_time_sec,
                    distance_m, elevation_gain_m, avg_power, normalized_power,
-                   intensity_factor, tss, tss_source, avg_hr, efficiency_factor
+                   intensity_factor, tss, tss_source, avg_hr, efficiency_factor,
+                   zones_json, skyline_json, parquet_file_path, ftp_snapshot
             FROM activities
             WHERE record_status = 'active' AND DATE(start_time) BETWEEN ? AND ?
             ORDER BY start_time ASC
@@ -185,9 +196,48 @@ def get_calendar_range(
             (start_d.isoformat(), end_d.isoformat()),
         ).fetchall()
 
+        well_rows = conn.execute(
+            """
+            SELECT date, sleep_score, sleep_duration_sec, hrv_ms, resting_hr,
+                   body_battery_high, weight_kg, soreness, fatigue, mood, stress_avg
+            FROM daily_wellness
+            WHERE date BETWEEN ? AND ?
+            """,
+            (start_d.isoformat(), end_d.isoformat()),
+        ).fetchall()
+
         ctl_map = _compute_daily_ctl(conn, end_d, sport_scope=sport_scope)
 
-    activities_by_id = {r["id"]: dict(r) for r in act_rows}
+    activities_by_id: dict[int, dict[str, Any]] = {}
+    skyline_updates: list[tuple[str, int]] = []
+    for r in act_rows:
+        ad = dict(r)
+        sky: list[dict[str, Any]] = []
+        if ad.get("skyline_json"):
+            try:
+                sky = json.loads(ad["skyline_json"])
+            except Exception:
+                sky = []
+        elif ad.get("parquet_file_path") and ad.get("avg_power"):
+            pp = Path(ad["parquet_file_path"])
+            if pp.exists():
+                try:
+                    pdf = pq.read_table(str(pp), columns=["power"]).to_pandas()
+                    sky = compute_skyline(pdf["power"].to_numpy(dtype=np.float64), float(ad.get("ftp_snapshot") or 250.0), bins=12)
+                    if sky:
+                        skyline_updates.append((json.dumps(sky), ad["id"]))
+                except Exception:
+                    sky = []
+        ad["skyline"] = sky
+        ad.pop("parquet_file_path", None)
+        ad.pop("skyline_json", None)
+        activities_by_id[ad["id"]] = ad
+
+    if skyline_updates:
+        with db.connect() as conn:
+            conn.executemany("UPDATE activities SET skyline_json = ? WHERE id = ?", skyline_updates)
+
+    wellness_by_date = {r["date"]: dict(r) for r in well_rows}
     linked_act_ids = {r["linked_activity_id"] for r in cal_rows if r["linked_activity_id"]}
 
     items = []
@@ -205,7 +255,7 @@ def get_calendar_range(
             d["compliance_status"] = None
         items.append(d)
 
-    unlinked_activities = [dict(r) for r in act_rows if r["id"] not in linked_act_ids]
+    unlinked_activities = [ad for aid, ad in activities_by_id.items() if aid not in linked_act_ids]
 
     # Build Monday-based weekly rollups
     week_start = start_d - timedelta(days=start_d.weekday())
@@ -216,16 +266,25 @@ def get_calendar_range(
 
         planned_dur = 0
         planned_tss = 0.0
+        target_dur = 0
+        target_tss = 0.0
+        target_dist_km = 0.0
         for it in items:
-            if it["item_type"] == "workout" and ws_str <= it["target_date"] <= we_str:
-                planned_dur += int(it.get("planned_duration_sec") or 0)
-                planned_tss += float(it.get("planned_tss") or 0.0)
+            if ws_str <= it["target_date"] <= we_str:
+                if it["item_type"] == "workout":
+                    planned_dur += int(it.get("planned_duration_sec") or 0)
+                    planned_tss += float(it.get("planned_tss") or 0.0)
+                elif it["item_type"] == "target":
+                    target_dur += int(it.get("planned_duration_sec") or 0)
+                    target_tss += float(it.get("planned_tss") or 0.0)
+                    target_dist_km += float(it.get("distance_target_km") or 0.0)
 
         actual_dur = 0
         actual_tss = 0.0
         actual_dist = 0.0
         actual_elev = 0.0
-        for a in act_rows:
+        wk_zones = [0] * 7
+        for a in activities_by_id.values():
             ad = str(a["start_time"])[:10]
             if ws_str <= ad <= we_str:
                 if sport_scope == "cycling" and a["sport_type"] != "cycling":
@@ -234,11 +293,20 @@ def get_calendar_range(
                 actual_tss += float(a["tss"] or 0.0)
                 actual_dist += float(a["distance_m"] or 0.0)
                 actual_elev += float(a["elevation_gain_m"] or 0.0)
+                if a.get("zones_json"):
+                    try:
+                        pz = json.loads(a["zones_json"]).get("power") or []
+                        for zi in range(min(7, len(pz))):
+                            wk_zones[zi] += int(pz[zi] or 0)
+                    except Exception:
+                        pass
 
         prev_sun = (week_start - timedelta(days=1)).isoformat()
         ctl_end = ctl_map.get(we_str, 0.0)
         ctl_prev = ctl_map.get(prev_sun, 0.0)
         ramp_rate = round(ctl_end - ctl_prev, 1)
+        eff_target_tss = target_tss if target_tss > 0 else planned_tss
+        eff_target_dur = target_dur if target_dur > 0 else planned_dur
 
         weekly_rollups.append(
             {
@@ -248,11 +316,16 @@ def get_calendar_range(
                 "actual_duration_sec": actual_dur,
                 "planned_tss": round(planned_tss, 1),
                 "actual_tss": round(actual_tss, 1),
+                "target_duration_sec": eff_target_dur,
+                "target_tss": round(eff_target_tss, 1),
+                "target_distance_km": round(target_dist_km, 1),
                 "actual_distance_km": round(actual_dist / 1000.0, 1),
                 "actual_elevation_m": round(actual_elev, 0),
                 "ctl_end": ctl_end,
                 "ramp_rate": ramp_rate,
                 "ramp_warning": ramp_rate > 7.0,
+                "zone_secs": wk_zones,
+                "tid": classify_tid(wk_zones),
             }
         )
         week_start += timedelta(days=7)
@@ -261,6 +334,7 @@ def get_calendar_range(
         "items": items,
         "unlinked_activities": unlinked_activities,
         "weekly_rollups": weekly_rollups,
+        "wellness_by_date": wellness_by_date,
     }
 
 
@@ -284,7 +358,12 @@ def create_calendar_item(payload: CalendarItemCreate):
     if payload.item_type == "workout":
         dsl_text, steps_doc, est, ftp_w = _resolve_steps_and_load(db, dsl_text, steps_doc, payload.target_date)
     else:
-        est = {"duration_sec": 0, "estimated_np": None, "estimated_if": None, "estimated_tss": 0}
+        est = {
+            "duration_sec": int(payload.planned_duration_sec or 0),
+            "estimated_np": None,
+            "estimated_if": None,
+            "estimated_tss": float(payload.planned_tss or 0),
+        }
         ftp_w = None
 
     with db.connect() as conn:
@@ -293,9 +372,9 @@ def create_calendar_item(payload: CalendarItemCreate):
             INSERT INTO calendar_items (
                 target_date, item_type, end_date, title, description,
                 source_workout_id, dsl_text, steps_json,
-                planned_duration_sec, planned_np, planned_if, planned_tss, ftp_snapshot,
+                planned_duration_sec, planned_np, planned_if, planned_tss, distance_target_km, ftp_snapshot,
                 race_priority, note_tag, block_color
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload.target_date[:10],
@@ -310,6 +389,7 @@ def create_calendar_item(payload: CalendarItemCreate):
                 est["estimated_np"],
                 est["estimated_if"],
                 est["estimated_tss"],
+                payload.distance_target_km,
                 ftp_w,
                 payload.race_priority,
                 payload.note_tag,
@@ -345,6 +425,12 @@ def patch_calendar_item(item_id: int, payload: CalendarItemPatch):
         updates["note_tag"] = payload.note_tag
     if payload.block_color is not None:
         updates["block_color"] = payload.block_color
+    if payload.planned_duration_sec is not None and ex["item_type"] != "workout":
+        updates["planned_duration_sec"] = int(payload.planned_duration_sec)
+    if payload.planned_tss is not None and ex["item_type"] != "workout":
+        updates["planned_tss"] = float(payload.planned_tss)
+    if payload.distance_target_km is not None:
+        updates["distance_target_km"] = float(payload.distance_target_km)
 
     if ex["item_type"] == "workout" and (
         payload.dsl_text is not None or payload.steps_json is not None or payload.target_date is not None

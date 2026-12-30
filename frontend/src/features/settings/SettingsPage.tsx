@@ -101,6 +101,20 @@ export function SettingsPage() {
   const { data: profiles } = useQuery({ queryKey: ['profiles'], queryFn: api.listProfiles })
   const { data: sys } = useQuery({ queryKey: ['system-settings'], queryFn: api.getSystemSettings })
   const { data: intStatus } = useQuery({ queryKey: ['integrations-status'], queryFn: api.getIntegrationStatus })
+  const { data: seasonsData } = useQuery({ queryKey: ['seasons'], queryFn: api.getSeasons })
+  const [seasonsDraft, setSeasonsDraft] = useState<Array<{ name: string; start: string; end: string }>>([])
+  useEffect(() => {
+    if (seasonsData?.seasons) setSeasonsDraft(seasonsData.seasons)
+  }, [seasonsData])
+  const saveSeasonsMut = useMutation({
+    mutationFn: () => api.saveSeasons(seasonsDraft),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['seasons'] })
+      qc.invalidateQueries({ queryKey: ['power-curves'] })
+      setSavedNotice('赛季配置已保存')
+      setTimeout(() => setSavedNotice(null), 2500)
+    },
+  })
 
   const [garminRegion, setGarminRegion] = useState<'cn' | 'global'>('cn')
   const [garminKey, setGarminKey] = useState('')
@@ -406,6 +420,7 @@ export function SettingsPage() {
     effective_date: toIsoDate(new Date()),
     weight_kg: '68',
     ftp_w: '250',
+    indoor_ftp_w: '',
     cp_w: '250',
     w_prime_j: '20000',
     max_hr: '190',
@@ -454,7 +469,7 @@ export function SettingsPage() {
   const desktopUpdater = (window as any).labolabDesktop?.updater
   const [upd, setUpd] = useState<any>({
     status: 'idle',
-    currentVersion: '0.1.14',
+    currentVersion: '0.2.0',
     progress: 0,
     message: '',
   })
@@ -485,6 +500,7 @@ export function SettingsPage() {
         effective_date: form.effective_date,
         weight_kg: Number(form.weight_kg),
         ftp_w: Number(form.ftp_w),
+        indoor_ftp_w: form.indoor_ftp_w ? Number(form.indoor_ftp_w) : undefined,
         cp_w: Number(form.cp_w || form.ftp_w),
         w_prime_j: Number(form.w_prime_j),
         max_hr: Number(form.max_hr),
@@ -526,9 +542,6 @@ export function SettingsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
         <div>
           <h1 className="text-xl font-semibold text-white">设置</h1>
-          <p className="mt-0.5 text-xs text-slate-400">
-            手风琴单开模式：点击任意分组展开配置并自动收起其他项。
-          </p>
         </div>
         {activeSection && (
           <button
@@ -1222,11 +1235,12 @@ export function SettingsPage() {
         {activeSection === 'profile' && (
           <div className="space-y-4 border-t border-slate-800/80 p-5">
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-8">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-9">
           {[
             { k: 'effective_date', label: '生效日期', type: 'date' },
             { k: 'weight_kg', label: '体重 kg', type: 'number' },
-            { k: 'ftp_w', label: 'FTP (W)', type: 'number' },
+            { k: 'ftp_w', label: '室外 FTP', type: 'number' },
+            { k: 'indoor_ftp_w', label: '室内 FTP', type: 'number' },
             { k: 'cp_w', label: 'CP (W)', type: 'number' },
             { k: 'w_prime_j', label: "W' (J)", type: 'number' },
             { k: 'lthr', label: 'LTHR', type: 'number' },
@@ -1258,7 +1272,7 @@ export function SettingsPage() {
               <tr>
                 <th className="py-2">生效日期</th>
                 <th>体重</th>
-                <th>FTP</th>
+                <th>FTP / 室内</th>
                 <th>W/kg</th>
                 <th>CP / W'</th>
                 <th>LTHR / Max / RHR</th>
@@ -1270,7 +1284,9 @@ export function SettingsPage() {
                 <tr key={p.id} className="hover:bg-slate-800/20">
                   <td className="py-2 text-slate-200">{p.effective_date}</td>
                   <td>{p.weight_kg} kg</td>
-                  <td className="text-cyan-300">{p.ftp_w} W</td>
+                  <td className="text-cyan-300">
+                    {p.ftp_w}W{p.indoor_ftp_w ? ` / ${p.indoor_ftp_w}W` : ''}
+                  </td>
                   <td className="text-emerald-300">{(p.ftp_w / p.weight_kg).toFixed(2)}</td>
                   <td>
                     {p.cp_w ?? p.ftp_w}W / {Math.round((p.w_prime_j ?? 20000) / 1000)}kJ
@@ -1291,6 +1307,78 @@ export function SettingsPage() {
               ))}
             </tbody>
           </table>
+        </div>
+
+        {/* Custom Seasons Manager */}
+        <div className="space-y-2.5 border-t border-slate-800/80 pt-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-white">自定义赛季 (Seasons)</span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setSeasonsDraft((prev) => [
+                    ...prev,
+                    { name: `${new Date().getFullYear()} S${prev.length + 1}`, start: `${new Date().getFullYear()}-01-01`, end: `${new Date().getFullYear()}-12-31` },
+                  ])
+                }
+                className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:border-cyan-400"
+              >
+                <Plus className="h-3 w-3" /> 添加赛季
+              </button>
+              <button
+                type="button"
+                disabled={saveSeasonsMut.isPending}
+                onClick={() => saveSeasonsMut.mutate()}
+                className="inline-flex items-center gap-1 rounded-md bg-cyan-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950"
+              >
+                <Save className="h-3 w-3" /> 保存赛季
+              </button>
+            </div>
+          </div>
+          <div className="grid gap-2 md:grid-cols-2">
+            {seasonsDraft.map((s, idx) => (
+              <div key={idx} className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#090b10] p-2 text-xs">
+                <input
+                  value={s.name}
+                  onChange={(e) => {
+                    const next = [...seasonsDraft]
+                    next[idx] = { ...next[idx], name: e.target.value }
+                    setSeasonsDraft(next)
+                  }}
+                  className="w-24 rounded border border-slate-700 bg-[#0f131b] px-2 py-1 text-white"
+                />
+                <input
+                  type="date"
+                  value={s.start}
+                  onChange={(e) => {
+                    const next = [...seasonsDraft]
+                    next[idx] = { ...next[idx], start: e.target.value }
+                    setSeasonsDraft(next)
+                  }}
+                  className="flex-1 rounded border border-slate-700 bg-[#0f131b] px-1.5 py-1 font-mono text-[11px] text-slate-200"
+                />
+                <span className="text-slate-600">→</span>
+                <input
+                  type="date"
+                  value={s.end}
+                  onChange={(e) => {
+                    const next = [...seasonsDraft]
+                    next[idx] = { ...next[idx], end: e.target.value }
+                    setSeasonsDraft(next)
+                  }}
+                  className="flex-1 rounded border border-slate-700 bg-[#0f131b] px-1.5 py-1 font-mono text-[11px] text-slate-200"
+                />
+                <button
+                  type="button"
+                  onClick={() => setSeasonsDraft((prev) => prev.filter((_, i) => i !== idx))}
+                  className="rounded p-1 text-slate-500 hover:text-rose-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
           </div>
         )}
@@ -1431,7 +1519,7 @@ export function SettingsPage() {
                 ? `有新版本 v${upd.availableVersion}`
                 : upd.status === 'downloaded'
                   ? '已就绪 · 待重启'
-                  : `v${upd.currentVersion || '0.1.14'}`}
+                  : `v${upd.currentVersion || '0.2.0'}`}
             </span>
             <ChevronDown
               className={`h-4 w-4 text-slate-400 transition-transform duration-200 ${activeSection === 'update' ? 'rotate-180' : ''}`}
@@ -1443,7 +1531,7 @@ export function SettingsPage() {
           <div className="space-y-3 border-t border-slate-800/80 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="font-mono text-[11px] text-slate-400">
-                当前版本：v{upd.currentVersion || '0.1.14'} · 更新源：GitHub Releases (sky-wzt/LaboLab)
+                当前版本：v{upd.currentVersion || '0.2.0'} · 更新源：GitHub Releases (sky-wzt/LaboLab)
               </p>
           {desktopUpdater ? (
             <div className="flex items-center gap-2">

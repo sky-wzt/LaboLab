@@ -604,3 +604,618 @@ def detect_intervals(df: pd.DataFrame, ftp_w: float, weight_kg: float) -> list[d
             }
         )
     return out
+
+
+# ---------------------------------------------------------------------------
+# v0.2.0 Intervals.icu-grade Deep Analytics & Data Cleaning
+# ---------------------------------------------------------------------------
+
+def _power_zone_index(pct_ftp: float) -> int:
+    if pct_ftp < 55:
+        return 1
+    if pct_ftp < 75:
+        return 2
+    if pct_ftp < 90:
+        return 3
+    if pct_ftp < 105:
+        return 4
+    if pct_ftp < 120:
+        return 5
+    if pct_ftp < 150:
+        return 6
+    return 7
+
+
+def classify_tid(power_zone_secs: list[int] | None) -> dict[str, Any]:
+    """Seiler 3-zone Training Intensity Distribution (TID) & Polarization Index."""
+    if not power_zone_secs or len(power_zone_secs) < 5:
+        return {
+            "tid_type": "未知",
+            "polarization_index": None,
+            "s1_pct": 0.0,
+            "s2_pct": 0.0,
+            "s3_pct": 0.0,
+            "s1_sec": 0,
+            "s2_sec": 0,
+            "s3_sec": 0,
+        }
+    z = [max(0, int(x or 0)) for x in power_zone_secs]
+    while len(z) < 7:
+        z.append(0)
+    s1 = z[0] + z[1]
+    s2 = z[2] + z[3]
+    s3 = z[4] + z[5] + z[6]
+    tot = s1 + s2 + s3
+    if tot <= 0:
+        return {
+            "tid_type": "未知",
+            "polarization_index": None,
+            "s1_pct": 0.0,
+            "s2_pct": 0.0,
+            "s3_pct": 0.0,
+            "s1_sec": 0,
+            "s2_sec": 0,
+            "s3_sec": 0,
+        }
+    p1 = s1 / tot
+    p2 = s2 / tot
+    p3 = s3 / tot
+
+    # Treff et al. (2019) Polarization Index: log10((S1 / S2) * S3 * 100)
+    if p3 == 0:
+        pi = 0.0
+    elif p2 == 0:
+        pi = round(math.log10(max(1e-6, p1 * p3 * 1000.0)), 2)
+    else:
+        ratio = (p1 / p2) * p3 * 100.0
+        pi = round(math.log10(max(1e-6, ratio)), 2) if ratio > 0 else 0.0
+
+    if p1 >= 0.85 and p3 < 0.05:
+        tid = "基础型"
+    elif p1 > p3 and p3 > p2 and pi >= 2.0:
+        tid = "极化型"
+    elif p1 > p2 and p2 >= p3 and p1 >= 0.55:
+        tid = "金字塔型"
+    elif p2 >= 0.35 and p2 >= p3:
+        tid = "阈值型"
+    elif p3 >= 0.20:
+        tid = "HIIT型"
+    else:
+        tid = "均匀型"
+
+    return {
+        "tid_type": tid,
+        "polarization_index": pi,
+        "s1_pct": round(p1 * 100.0, 1),
+        "s2_pct": round(p2 * 100.0, 1),
+        "s3_pct": round(p3 * 100.0, 1),
+        "s1_sec": s1,
+        "s2_sec": s2,
+        "s3_sec": s3,
+    }
+
+
+def compute_skyline(power_1hz: np.ndarray, ftp_w: float, bins: int = 12) -> list[dict[str, Any]]:
+    """Compact intensity skyline bars for calendar activity cards."""
+    if power_1hz is None or len(power_1hz) == 0 or ftp_w <= 0 or np.all(np.isnan(power_1hz)):
+        return []
+    p = np.nan_to_num(power_1hz, nan=0.0).astype(np.float64)
+    n = len(p)
+    k = max(4, min(bins, n // 30 if n >= 120 else 4))
+    edges = np.linspace(0, n, k + 1, dtype=int)
+    bars: list[dict[str, Any]] = []
+    for i in range(k):
+        seg = p[edges[i] : edges[i + 1]]
+        if len(seg) == 0:
+            continue
+        avg_p = float(np.mean(seg))
+        pct = round((avg_p / ftp_w) * 100.0, 1)
+        bars.append({"pct": min(180.0, pct), "zone": _power_zone_index(pct)})
+    return bars
+
+
+def compute_power_histogram(power_1hz: np.ndarray, ftp_w: float, bin_size: int = 10) -> list[dict[str, Any]]:
+    if power_1hz is None or len(power_1hz) == 0 or np.all(np.isnan(power_1hz)):
+        return []
+    valid = power_1hz[(~np.isnan(power_1hz)) & (power_1hz >= 0)]
+    if len(valid) == 0:
+        return []
+    p_cap = float(min(np.percentile(valid, 99.5) + bin_size * 2, 1500.0))
+    n_bins = max(5, min(100, int(math.ceil(p_cap / bin_size))))
+    counts, edges = np.histogram(valid, bins=n_bins, range=(0.0, n_bins * bin_size))
+    total = max(1, int(len(valid)))
+    out: list[dict[str, Any]] = []
+    for i, c in enumerate(counts):
+        lo = int(edges[i])
+        hi = int(edges[i + 1])
+        mid = (lo + hi) / 2.0
+        pct_ftp = (mid / ftp_w * 100.0) if ftp_w > 0 else 0.0
+        out.append(
+            {
+                "min_w": lo,
+                "max_w": hi,
+                "label": f"{lo}-{hi}",
+                "seconds": int(c),
+                "pct": round((int(c) / total) * 100.0, 2),
+                "zone": _power_zone_index(pct_ftp),
+            }
+        )
+    return out
+
+
+def compute_hr_histogram(hr_1hz: np.ndarray, lthr: int | None, bin_size: int = 5) -> list[dict[str, Any]]:
+    if hr_1hz is None or len(hr_1hz) == 0 or np.all(np.isnan(hr_1hz)):
+        return []
+    valid = hr_1hz[(~np.isnan(hr_1hz)) & (hr_1hz >= 40) & (hr_1hz <= 230)]
+    if len(valid) == 0:
+        return []
+    lo_hr = int(math.floor(float(np.min(valid)) / bin_size) * bin_size)
+    hi_hr = int(math.ceil(float(np.max(valid)) / bin_size) * bin_size)
+    if hi_hr <= lo_hr:
+        hi_hr = lo_hr + bin_size
+    n_bins = max(3, min(40, (hi_hr - lo_hr) // bin_size))
+    counts, edges = np.histogram(valid, bins=n_bins, range=(float(lo_hr), float(lo_hr + n_bins * bin_size)))
+    total = max(1, int(len(valid)))
+    out: list[dict[str, Any]] = []
+    for i, c in enumerate(counts):
+        lo = int(edges[i])
+        hi = int(edges[i + 1])
+        mid = (lo + hi) / 2.0
+        pct_lthr = (mid / float(lthr) * 100.0) if (lthr and lthr > 0) else 0.0
+        zone = 1 if pct_lthr < 68 else (2 if pct_lthr < 83 else (3 if pct_lthr < 94 else (4 if pct_lthr < 105 else 5)))
+        out.append(
+            {
+                "min_hr": lo,
+                "max_hr": hi,
+                "label": f"{lo}-{hi}",
+                "seconds": int(c),
+                "pct": round((int(c) / total) * 100.0, 2),
+                "zone": zone,
+            }
+        )
+    return out
+
+
+def compute_cumulative_hr(hr_1hz: np.ndarray) -> list[dict[str, Any]]:
+    """Time spent at or above each HR threshold (2 bpm steps) for VO2Max evaluation."""
+    if hr_1hz is None or len(hr_1hz) == 0 or np.all(np.isnan(hr_1hz)):
+        return []
+    valid = hr_1hz[(~np.isnan(hr_1hz)) & (hr_1hz >= 50) & (hr_1hz <= 230)]
+    if len(valid) < 30:
+        return []
+    lo = int(math.floor(float(np.percentile(valid, 5)) / 2.0) * 2)
+    hi = int(math.ceil(float(np.max(valid)) / 2.0) * 2)
+    out: list[dict[str, Any]] = []
+    for hr in range(max(60, lo), min(225, hi) + 1, 2):
+        secs = int(np.sum(valid >= hr))
+        if secs > 0:
+            out.append({"hr": hr, "seconds": secs, "minutes": round(secs / 60.0, 2)})
+    return out
+
+
+def compute_decoupling_detail(
+    power_1hz: np.ndarray,
+    hr_1hz: np.ndarray,
+    exclude_warmup_pct: float = 0.0,
+) -> dict[str, Any]:
+    """Intervals.icu-style Power/HR decoupling, HR lag, and minute-by-minute 1st vs 2nd half."""
+    empty = {
+        "available": False,
+        "decoupling_pct": None,
+        "ef_first": None,
+        "ef_second": None,
+        "hr_lag_sec": 0,
+        "ref_hr": None,
+        "power_at_ref_hr": None,
+        "first_half": [],
+        "second_half": [],
+    }
+    if power_1hz is None or hr_1hz is None:
+        return empty
+    mask = (~np.isnan(power_1hz)) & (~np.isnan(hr_1hz)) & (hr_1hz > 40) & (power_1hz >= 0)
+    idx = np.where(mask)[0]
+    if len(idx) < 360:
+        return empty
+
+    trim = int(len(idx) * max(0.0, min(0.25, exclude_warmup_pct)))
+    if trim > 0 and len(idx) - 2 * trim >= 300:
+        idx = idx[trim : len(idx) - trim]
+
+    p_arr = power_1hz[idx].astype(np.float64)
+    h_arr = hr_1hz[idx].astype(np.float64)
+
+    # Estimate HR lag (0..45s) via Pearson correlation between power and shifted HR
+    best_lag = 0
+    best_corr = -2.0
+    p_std = float(np.std(p_arr))
+    if p_std > 5.0 and len(p_arr) > 120:
+        for lag in range(0, 46, 3):
+            p_s = p_arr[: len(p_arr) - lag] if lag > 0 else p_arr
+            h_s = h_arr[lag:] if lag > 0 else h_arr
+            h_std = float(np.std(h_s))
+            if h_std > 1.0:
+                corr = float(np.corrcoef(p_s, h_s)[0, 1])
+                if not math.isnan(corr) and corr > best_corr:
+                    best_corr = corr
+                    best_lag = lag
+
+    mid = len(p_arr) // 2
+    p1, h1 = p_arr[:mid], h_arr[:mid]
+    p2, h2 = p_arr[mid:], h_arr[mid:]
+    np1, np2 = compute_np(p1), compute_np(p2)
+    hr1, hr2 = float(np.mean(h1)), float(np.mean(h2))
+    ef1 = round(np1 / hr1, 3) if (np1 and hr1 > 0) else None
+    ef2 = round(np2 / hr2, 3) if (np2 and hr2 > 0) else None
+    dec = round(((ef1 - ef2) / ef1) * 100.0, 2) if (ef1 and ef2 and ef1 > 0) else None
+
+    # Minute-by-minute points for 1st vs 2nd half Power vs HR scatter/curve
+    def _minute_pts(pa: np.ndarray, ha: np.ndarray, minute_offset: int) -> list[dict[str, Any]]:
+        pts: list[dict[str, Any]] = []
+        n_mins = len(pa) // 60
+        for m in range(n_mins):
+            ps = pa[m * 60 : (m + 1) * 60]
+            hs = ha[m * 60 : (m + 1) * 60]
+            if int(np.sum(ps > 10)) < 30:
+                continue
+            mp = round(float(np.mean(ps)), 1)
+            mh = round(float(np.mean(hs)), 1)
+            pts.append({"minute": minute_offset + m + 1, "power": mp, "hr": mh, "ef": round(mp / mh, 3) if mh > 0 else 0.0})
+        return pts
+
+    first_pts = _minute_pts(p1, h1, 0)
+    second_pts = _minute_pts(p2, h2, len(p1) // 60)
+
+    # Power at median HR (simple linear fit around median HR)
+    ref_hr = int(round(float(np.median(h_arr))))
+    band = np.abs(h_arr - ref_hr) <= 3.0
+    p_at_ref = round(float(np.mean(p_arr[band])), 1) if int(np.sum(band)) >= 20 else None
+
+    return {
+        "available": True,
+        "decoupling_pct": dec,
+        "ef_first": ef1,
+        "ef_second": ef2,
+        "hr_lag_sec": best_lag,
+        "ref_hr": ref_hr,
+        "power_at_ref_hr": p_at_ref,
+        "first_half": first_pts,
+        "second_half": second_pts,
+    }
+
+
+def compute_quadrant_analysis(
+    power_1hz: np.ndarray,
+    cadence_1hz: np.ndarray,
+    ftp_w: float,
+    crank_length_m: float = 0.1725,
+    ref_cadence: float = 90.0,
+) -> dict[str, Any]:
+    """Coggan Quadrant Analysis: CPV (m/s) vs AEPF (N) split into Q1..Q4."""
+    empty = {
+        "available": False,
+        "ref_cpv": 0.0,
+        "ref_aepf": 0.0,
+        "quadrants": {"q1": 0.0, "q2": 0.0, "q3": 0.0, "q4": 0.0},
+        "points": [],
+    }
+    if power_1hz is None or cadence_1hz is None or ftp_w <= 0:
+        return empty
+    mask = (~np.isnan(power_1hz)) & (~np.isnan(cadence_1hz)) & (power_1hz > 20) & (cadence_1hz >= 30) & (cadence_1hz <= 160)
+    p = power_1hz[mask].astype(np.float64)
+    c = cadence_1hz[mask].astype(np.float64)
+    if len(p) < 30:
+        return empty
+
+    # Circumferential Pedal Velocity (m/s) & Average Effective Pedal Force (N)
+    cpv = (c / 60.0) * 2.0 * math.pi * crank_length_m
+    aepf = p / np.maximum(cpv, 0.1)
+
+    ref_cpv = round((ref_cadence / 60.0) * 2.0 * math.pi * crank_length_m, 3)
+    ref_aepf = round(ftp_w / max(ref_cpv, 0.1), 1)
+
+    n = float(len(p))
+    q1 = round(float(np.sum((cpv >= ref_cpv) & (aepf >= ref_aepf))) / n * 100.0, 1)  # High Force / High Speed
+    q2 = round(float(np.sum((cpv < ref_cpv) & (aepf >= ref_aepf))) / n * 100.0, 1)   # High Force / Low Speed
+    q3 = round(float(np.sum((cpv < ref_cpv) & (aepf < ref_aepf))) / n * 100.0, 1)    # Low Force / Low Speed
+    q4 = round(float(np.sum((cpv >= ref_cpv) & (aepf < ref_aepf))) / n * 100.0, 1)   # Low Force / High Speed
+
+    # Uniformly subsample up to 480 points for smooth scatter rendering
+    step = max(1, len(p) // 480)
+    pts = [
+        [round(float(cpv[i]), 3), round(float(aepf[i]), 1), int(round(float(p[i]))), int(round(float(c[i])))]
+        for i in range(0, len(p), step)
+    ][:480]
+
+    return {
+        "available": True,
+        "ref_cpv": ref_cpv,
+        "ref_aepf": ref_aepf,
+        "ref_cadence": ref_cadence,
+        "quadrants": {"q1": q1, "q2": q2, "q3": q3, "q4": q4},
+        "points": pts,
+    }
+
+
+def compute_extended_metrics(
+    df: pd.DataFrame,
+    ftp_w: float,
+    lthr: int | None = None,
+    zones: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Intervals.icu-style extended physiological fields from 1Hz Parquet."""
+    n = len(df)
+    if n == 0:
+        return {}
+    power = df["power"].to_numpy(dtype=np.float64) if "power" in df.columns else np.full(n, np.nan)
+    hr = df["heart_rate"].to_numpy(dtype=np.float64) if "heart_rate" in df.columns else np.full(n, np.nan)
+    speed = df["speed"].to_numpy(dtype=np.float64) if "speed" in df.columns else np.full(n, np.nan)
+    cad = df["cadence"].to_numpy(dtype=np.float64) if "cadence" in df.columns else np.full(n, np.nan)
+    wbal = df["w_prime_bal"].to_numpy(dtype=np.float64) if "w_prime_bal" in df.columns else np.full(n, np.nan)
+
+    moving_mask = (np.nan_to_num(speed, nan=0.0) > 0.5) | (np.nan_to_num(power, nan=0.0) > 5.0)
+    moving_sec = max(1, int(np.sum(moving_mask)))
+
+    # Coasting: moving while zero/near-zero pedaling
+    has_power = not np.all(np.isnan(power)) and float(np.nanmax(power)) > 0
+    has_cad = not np.all(np.isnan(cad)) and float(np.nanmax(cad)) > 0
+    if has_power and has_cad:
+        coast_mask = moving_mask & (np.nan_to_num(power, nan=0.0) < 10.0) & (np.nan_to_num(cad, nan=0.0) < 10.0)
+    elif has_power:
+        coast_mask = moving_mask & (np.nan_to_num(power, nan=0.0) < 10.0)
+    elif has_cad:
+        coast_mask = moving_mask & (np.nan_to_num(cad, nan=0.0) < 10.0)
+    else:
+        coast_mask = np.zeros(n, dtype=bool)
+    coasting_sec = int(np.sum(coast_mask))
+    coasting_pct = round(coasting_sec / moving_sec * 100.0, 1)
+
+    # Work above FTP (kJ) & Rothschild-inspired intensity-weighted CHO consumption (g)
+    joules_above_ftp_kj: float | None = None
+    carbs_used_g: float | None = None
+    if has_power and ftp_w > 0:
+        p_clean = np.nan_to_num(power, nan=0.0)
+        above = np.maximum(0.0, p_clean - ftp_w)
+        joules_above_ftp_kj = round(float(np.sum(above)) / 1000.0, 1)
+        # CHO fraction scales smoothly with %FTP (from ~30% at Z1 to ~95% at >=FTP)
+        rel = np.clip(p_clean / ftp_w, 0.0, 1.5)
+        cho_frac = np.clip(0.25 + 0.70 * np.power(rel, 1.35), 0.20, 0.98)
+        # Metabolic efficiency ~24% => 1 kJ mechanical ≈ 1 kcal total; 1 g CHO ≈ 4 kcal
+        carbs_used_g = round(float(np.sum(p_clean * cho_frac)) / 4000.0, 0)
+
+    # HRRc: largest 60s heart-rate drop from a sustained high-HR point (>= 85% peak HR)
+    hrrc: int | None = None
+    if not np.all(np.isnan(hr)) and len(hr) > 90:
+        hr_clean = pd.Series(hr).interpolate(limit=10).to_numpy(dtype=np.float64)
+        peak_hr = float(np.nanmax(hr_clean))
+        if peak_hr >= 120:
+            thresh_hr = peak_hr * 0.85
+            best_drop = 0.0
+            for i in range(0, len(hr_clean) - 60):
+                if not math.isnan(hr_clean[i]) and hr_clean[i] >= thresh_hr and not math.isnan(hr_clean[i + 60]):
+                    drop = hr_clean[i] - hr_clean[i + 60]
+                    if drop > best_drop:
+                        best_drop = drop
+            if best_drop >= 5.0:
+                hrrc = int(round(best_drop))
+
+    # W' max depletion
+    w_prime_min_j: float | None = None
+    w_prime_drop_pct: float | None = None
+    if not np.all(np.isnan(wbal)):
+        w_max = float(np.nanmax(wbal))
+        w_min = float(np.nanmin(wbal))
+        if w_max > 0:
+            w_prime_min_j = round(w_min, 0)
+            w_prime_drop_pct = round(((w_max - w_min) / w_max) * 100.0, 1)
+
+    tid_info = classify_tid((zones or {}).get("power") if isinstance(zones, dict) else None)
+
+    return {
+        "coasting_sec": coasting_sec,
+        "coasting_pct": coasting_pct,
+        "joules_above_ftp_kj": joules_above_ftp_kj,
+        "carbs_used_g": carbs_used_g,
+        "hrrc": hrrc,
+        "w_prime_min_j": w_prime_min_j,
+        "w_prime_drop_pct": w_prime_drop_pct,
+        "tid_type": tid_info["tid_type"],
+        "polarization_index": tid_info["polarization_index"],
+        "s1_pct": tid_info["s1_pct"],
+        "s2_pct": tid_info["s2_pct"],
+        "s3_pct": tid_info["s3_pct"],
+    }
+
+
+def compute_best_interval_chips(intervals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Intervals.icu-style compact best interval chips (e.g., '3x 5m 268W', '20m 252W')."""
+    works = [iv for iv in intervals if iv.get("type") == "WORK" and (iv.get("duration_sec") or 0) >= 20]
+    if not works:
+        return []
+
+    def _fmt_dur(sec: int) -> str:
+        if sec < 90:
+            return f"{sec}s"
+        m, s = divmod(sec, 60)
+        return f"{m}m" if s == 0 else f"{m}m{s:02d}s"
+
+    # Group similar duration (±20%) and power (±12%) efforts
+    groups: list[list[dict[str, Any]]] = []
+    for iv in works:
+        placed = False
+        for g in groups:
+            ref = g[0]
+            dur_ok = abs(iv["duration_sec"] - ref["duration_sec"]) <= max(15, ref["duration_sec"] * 0.2)
+            p_ok = abs((iv.get("avg_power") or 0) - (ref.get("avg_power") or 0)) <= max(15, (ref.get("avg_power") or 100) * 0.12)
+            if dur_ok and p_ok:
+                g.append(iv)
+                placed = True
+                break
+        if not placed:
+            groups.append([iv])
+
+    chips: list[dict[str, Any]] = []
+    for g in groups:
+        cnt = len(g)
+        avg_dur = int(round(sum(x["duration_sec"] for x in g) / cnt))
+        avg_p = int(round(sum(x.get("avg_power") or 0 for x in g) / cnt))
+        score = avg_p * math.sqrt(avg_dur) * (1.0 + 0.15 * (cnt - 1))
+        label = f"{cnt}× {_fmt_dur(avg_dur)} {avg_p}W" if cnt > 1 else f"{_fmt_dur(avg_dur)} {avg_p}W"
+        chips.append(
+            {
+                "label": label,
+                "count": cnt,
+                "duration_sec": avg_dur,
+                "avg_power": avg_p,
+                "first_index": g[0]["index"],
+                "start_sec": g[0]["start_sec"],
+                "end_sec": g[0]["end_sec"],
+                "_score": score,
+            }
+        )
+    chips.sort(key=lambda x: x["_score"], reverse=True)
+    for c in chips:
+        c.pop("_score", None)
+    return chips[:6]
+
+
+def compute_fatigued_mmp(power_1hz: np.ndarray, preload_kj: float = 0.0) -> dict[str, float]:
+    """Compute MMP only AFTER cumulative mechanical work reaches preload_kj kJ."""
+    if power_1hz is None or len(power_1hz) == 0 or np.all(np.isnan(power_1hz)):
+        return {}
+    if preload_kj <= 0:
+        return compute_mmp(power_1hz)
+    p_clean = np.nan_to_num(power_1hz, nan=0.0).astype(np.float64)
+    cum_kj = np.cumsum(p_clean) / 1000.0
+    hits = np.where(cum_kj >= preload_kj)[0]
+    if len(hits) == 0:
+        return {}
+    start_idx = int(hits[0])
+    if len(power_1hz) - start_idx < 30:
+        return {}
+    return compute_mmp(power_1hz[start_idx:])
+
+
+def compute_coggan_profile(mmp: dict[str, float], weight_kg: float, eftp_detail: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Derived Power Profile metrics: MAP, TMAP, TTE, est VO2max, Coggan Cat 1..5 tier."""
+    w = max(40.0, float(weight_kg or 68.0))
+    p5s = float(mmp.get("5") or 0.0)
+    p1m = float(mmp.get("60") or 0.0)
+    p5m = float(mmp.get("300") or 0.0)
+    p20m = float(mmp.get("1200") or 0.0)
+    eftp = float((eftp_detail or {}).get("eftp") or (p20m * 0.95 if p20m > 0 else 0.0))
+    w_prime = float((eftp_detail or {}).get("w_prime_j") or 18000.0)
+
+    # ACSM / Hawley-Noakes VO2max estimate from 5m MAP (W/kg): 10.8 * (MAP/kg) + 7
+    map_w = round(p5m, 1) if p5m > 0 else (round(eftp / 0.82, 1) if eftp > 0 else 0.0)
+    est_vo2max = round(10.8 * (map_w / w) + 7.0, 1) if map_w > 0 else None
+    # TMAP: estimated sustainable time at MAP from W' / (MAP - CP)
+    tmap_sec = int(round(w_prime / max(15.0, map_w - eftp))) if (map_w > eftp > 0) else None
+    # TTE: estimated time to exhaustion at FTP (~40-65m based on 20m/60m ratio)
+    p60m = float(mmp.get("3600") or 0.0)
+    if eftp > 0 and p60m >= eftp * 0.96:
+        tte_min = 60
+    elif eftp > 0 and p20m > 0:
+        tte_min = int(round(max(30, min(65, 40 + 25 * min(1.0, (p60m / eftp if p60m > 0 else 0.85))))))
+    else:
+        tte_min = None
+
+    ftp_wkg = round(eftp / w, 2) if eftp > 0 else 0.0
+    if ftp_wkg >= 5.3:
+        tier = "World Tour / Pro"
+    elif ftp_wkg >= 4.6:
+        tier = "Cat 1 精英"
+    elif ftp_wkg >= 4.0:
+        tier = "Cat 2 进阶竞速"
+    elif ftp_wkg >= 3.4:
+        tier = "Cat 3 业余强腿"
+    elif ftp_wkg >= 2.7:
+        tier = "Cat 4 活跃车手"
+    elif ftp_wkg > 0:
+        tier = "Cat 5 进阶起步"
+    else:
+        tier = "暂无数据"
+
+    # Normalized percentile (0..100) vs amateur cycling population benchmarks
+    def _pct(val_wkg: float, lo: float, hi: float) -> float:
+        if val_wkg <= 0:
+            return 0.0
+        return round(max(1.0, min(99.0, ((val_wkg - lo) / (hi - lo)) * 90.0 + 5.0)), 1)
+
+    return {
+        "map_w": map_w or None,
+        "tmap_sec": tmap_sec,
+        "tte_min": tte_min,
+        "est_vo2max": est_vo2max,
+        "ftp_wkg": ftp_wkg,
+        "tier": tier,
+        "percentiles": {
+            "5s": _pct(p5s / w, 8.0, 21.0),
+            "1m": _pct(p1m / w, 4.0, 10.5),
+            "5m": _pct(p5m / w, 2.3, 6.4),
+            "eftp": _pct(ftp_wkg, 1.8, 5.4),
+        },
+    }
+
+
+def clean_activity_streams(
+    df: pd.DataFrame,
+    fix_power_spikes: bool = False,
+    max_power_w: float | None = None,
+    fix_hr_spikes: bool = False,
+    max_hr_bpm: int | None = None,
+    ignore_parts: list[dict[str, Any]] | None = None,
+    crop_range: tuple[int, int] | None = None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Clean spikes, mask ignored intervals, or crop elapsed time range on 1Hz DataFrame."""
+    out = df.copy()
+    stats = {"power_spikes_fixed": 0, "hr_spikes_fixed": 0, "ignored_seconds": 0, "cropped": False}
+
+    if crop_range is not None and len(out) > 0:
+        s_sec, e_sec = int(crop_range[0]), int(crop_range[1])
+        if e_sec > s_sec:
+            out = out[(out["elapsed_sec"] >= s_sec) & (out["elapsed_sec"] <= e_sec)].copy()
+            if len(out) > 0:
+                base_sec = int(out["elapsed_sec"].iloc[0])
+                out["elapsed_sec"] = out["elapsed_sec"] - base_sec
+                if "distance" in out.columns and not out["distance"].dropna().empty:
+                    base_d = float(out["distance"].dropna().iloc[0])
+                    out["distance"] = np.maximum(0.0, out["distance"] - base_d)
+                stats["cropped"] = True
+
+    if fix_power_spikes and "power" in out.columns and not out["power"].isna().all():
+        p = out["power"].astype(float)
+        roll_med = p.rolling(window=11, center=True, min_periods=1).median()
+        cap = float(max_power_w) if (max_power_w and max_power_w > 0) else max(1400.0, float(np.nanpercentile(p, 99.5)) * 1.45)
+        spike_mask = (p > cap) | ((p > 600) & (p > roll_med * 3.0 + 350.0))
+        cnt = int(spike_mask.sum())
+        if cnt > 0:
+            p_fixed = p.mask(spike_mask).interpolate(limit=10).fillna(roll_med)
+            out["power"] = p_fixed.astype(np.float32)
+            stats["power_spikes_fixed"] = cnt
+
+    if fix_hr_spikes and "heart_rate" in out.columns and not out["heart_rate"].isna().all():
+        h = out["heart_rate"].astype(float)
+        roll_med = h.rolling(window=11, center=True, min_periods=1).median()
+        cap_hr = float(max_hr_bpm) if (max_hr_bpm and max_hr_bpm > 0) else 220.0
+        spike_mask = (h > cap_hr) | (h < 35) | (np.abs(h - roll_med) > 35.0)
+        cnt = int(spike_mask.sum())
+        if cnt > 0:
+            h_fixed = h.mask(spike_mask).interpolate(limit=10).fillna(roll_med)
+            out["heart_rate"] = h_fixed.astype(np.float32)
+            stats["hr_spikes_fixed"] = cnt
+
+    if ignore_parts:
+        for part in ignore_parts:
+            try:
+                ps = int(part["start_sec"])
+                pe = int(part["end_sec"])
+                channels = part.get("channels") or ["power", "heart_rate"]
+            except Exception:
+                continue
+            m = (out["elapsed_sec"] >= ps) & (out["elapsed_sec"] <= pe)
+            stats["ignored_seconds"] += int(m.sum())
+            for ch in channels:
+                if ch in out.columns:
+                    out.loc[m, ch] = np.nan
+
+    return out.reset_index(drop=True), stats

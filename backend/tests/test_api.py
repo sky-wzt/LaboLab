@@ -490,3 +490,145 @@ def test_toolbox_route_combine(client: TestClient):
     )
     assert r_ing.status_code == 200
     assert r_ing.json()["status"] == "ingested"
+
+
+def test_v020_activity_deep_analytics_intervals_clean_and_extract(client: TestClient):
+    start_dt = datetime(2026, 9, 10, 7, 0, 0, tzinfo=timezone.utc)
+    # 720s synthetic ride with work/recovery & power/HR/cadence
+    fit_bytes = _make_synthetic_fit(start_dt, duration_sec=720)
+    up = client.post(
+        "/api/activities/upload",
+        files=[("files", ("deep_test.fit", fit_bytes, "application/octet-stream"))],
+    )
+    assert up.status_code == 200
+    act_id = up.json()["results"][0]["activity_id"]
+
+    # 1. Deep analysis v2
+    an = client.get(f"/api/activities/{act_id}/analysis?exclude_warmup_pct=0.05")
+    assert an.status_code == 200
+    body = an.json()
+    assert len(body["power_histogram"]) > 0
+    assert len(body["hr_histogram"]) > 0
+    assert len(body["cumulative_hr"]) > 0
+    assert body["decoupling_detail"]["available"] is True
+    assert body["quadrant"]["available"] is True
+    assert "coasting_pct" in body["extended_metrics"]
+    assert "tid_type" in body["extended_metrics"]
+
+    # 2. Save custom intervals & verify persistence, then reset
+    sv = client.put(
+        f"/api/activities/{act_id}/intervals",
+        json={
+            "intervals": [
+                {"type": "WORK", "label": "热身", "start_sec": 0, "end_sec": 299},
+                {"type": "WORK", "label": "主间歇", "start_sec": 300, "end_sec": 719},
+            ]
+        },
+    )
+    assert sv.status_code == 200
+    assert sv.json()["count"] == 2
+    an2 = client.get(f"/api/activities/{act_id}/analysis").json()
+    assert an2["is_custom_intervals"] is True
+    assert an2["intervals"][1]["label"] == "主间歇"
+
+    # 3. Reverse-extract workout to library
+    ex = client.post(f"/api/activities/{act_id}/extract-workout", json={"title": "实测反提取课表"})
+    assert ex.status_code == 200
+    assert ex.json()["id"] > 0
+    assert "主间歇" in ex.json()["dsl_text"]
+
+    # 4. Clean spike / ignore parts
+    cl = client.post(
+        f"/api/activities/{act_id}/clean",
+        json={
+            "fix_power_spikes": True,
+            "max_power_w": 1200,
+            "ignore_parts": [{"start_sec": 10, "end_sec": 20, "channels": ["power"]}],
+        },
+    )
+    assert cl.status_code == 200
+    assert cl.json()["stats"]["ignored_seconds"] >= 10
+
+
+def test_v020_calendar_events_dual_ftp_seasons_and_wellness_checkin(client: TestClient):
+    # 1. Dual FTP (outdoor + indoor)
+    pr = client.post(
+        "/api/settings/profiles",
+        json={
+            "effective_date": "2026-09-01",
+            "weight_kg": 66.5,
+            "ftp_w": 270,
+            "indoor_ftp_w": 255,
+            "lthr": 174,
+            "max_hr": 192,
+            "rhr": 49,
+        },
+    )
+    assert pr.status_code == 200
+    profs = client.get("/api/settings/profiles").json()
+    assert profs[0]["indoor_ftp_w"] == 255
+
+    # 2. Custom seasons
+    ss = client.put(
+        "/api/settings/seasons",
+        json={"seasons": [{"name": "2026 秋季冲刺", "start": "2026-09-01", "end": "2026-11-30"}]},
+    )
+    assert ss.status_code == 200
+    assert client.get("/api/settings/seasons").json()["seasons"][0]["name"] == "2026 秋季冲刺"
+
+    # 3. Extended calendar events (race, sick, target) + wellness check-in
+    c1 = client.post(
+        "/api/calendar/items",
+        json={"target_date": "2026-09-14", "item_type": "target", "title": "周负荷目标", "planned_tss": 450, "planned_duration_sec": 28800, "distance_target_km": 220},
+    )
+    assert c1.status_code == 200
+    c2 = client.post(
+        "/api/calendar/items",
+        json={"target_date": "2026-09-16", "item_type": "sick", "title": "轻微感冒"},
+    )
+    assert c2.status_code == 200
+
+    wc = client.put(
+        "/api/fitness/wellness/2026-09-15",
+        json={"weight_kg": 66.2, "resting_hr": 50, "hrv_ms": 72.5, "fatigue": 2, "soreness": 1, "mood": 1, "notes": "腿感轻快"},
+    )
+    assert wc.status_code == 200
+    assert wc.json()["wellness"]["hrv_ms"] == 72.5
+
+    cal = client.get("/api/calendar/range?start=2026-09-14&end=2026-09-20&sport_scope=cycling").json()
+    assert "2026-09-15" in cal["wellness_by_date"]
+    assert cal["weekly_rollups"][0]["target_tss"] == 450.0
+
+
+def test_v020_power_curves_totals_and_compare(client: TestClient):
+    t1 = datetime(2026, 9, 1, 7, 0, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 9, 8, 7, 0, 0, tzinfo=timezone.utc)
+    b1 = _make_synthetic_fit(t1, duration_sec=600)
+    b2 = _make_synthetic_fit(t2, duration_sec=600)
+    id1 = client.post("/api/activities/upload", files=[("files", ("cmp1.fit", b1, "application/octet-stream"))]).json()["results"][0]["activity_id"]
+    id2 = client.post("/api/activities/upload", files=[("files", ("cmp2.fit", b2, "application/octet-stream"))]).json()["results"][0]["activity_id"]
+
+    # Multi-period & fatigued power curves
+    pc = client.get("/api/fitness/power-curves?preload_kj=0&scope=all")
+    assert pc.status_code == 200
+    assert len(pc.json()["curves"]) >= 5
+    assert pc.json()["coggan_profile"]["tier"] != ""
+
+    pc_fat = client.get("/api/fitness/power-curves?preload_kj=50&scope=all")
+    assert pc_fat.status_code == 200
+
+    # Totals + TID + monthly stats
+    tot = client.get("/api/analytics/totals?start=2026-09-01&end=2026-09-30").json()
+    assert tot["summary"]["activity_count"] == 2
+    assert len(tot["monthly"]) == 1
+    assert "tid_type" in tot["tid"]
+
+    # Period compare
+    cp = client.get("/api/analytics/compare-periods?start_a=2026-09-01&end_a=2026-09-30&start_b=2025-09-01&end_b=2025-09-30").json()
+    assert cp["period_a"]["activity_count"] == 2
+
+    # 2-activity overlay compare
+    ca = client.post("/api/analytics/compare-activities", json={"activity_ids": [id1, id2], "axis": "time"}).json()
+    assert len(ca["activities"]) == 2
+    assert len(ca["activities"][0]["streams"]["power"]) > 10
+

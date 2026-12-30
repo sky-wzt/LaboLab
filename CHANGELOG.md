@@ -2,6 +2,17 @@
 
 All notable changes to **LABOLAB** are documented in this file.
 
+## [0.2.0] - 2026-12-30
+
+### Added
+- **单次活动实验室深度升级（对标 Intervals.icu）**：新增 5 选项卡（时间线 / 功率 / 心率 / 间歇与数据 / 清洗与工具）、顶部最佳间歇芯片条、9 项扩展生理指标（滑行占比、`>FTP` 做功、Rothschild 碳水估算、HRRc 恢复、W' 消耗、TID 分布、极化指数、心率滞后、参考心率功率）、10W 功率直方图、有氧解耦前后半程对比（支持去头尾 0%–15%）、象限分析 (`Quadrant Analysis`)、5bpm 心率直方图与累计心率曲线 (`Time ≥ HR`)。
+- **可编辑间歇与数据清洗工具箱**：支持分段改名/拆分/合并/删除/重置与导出 CSV；新增 `PUT /api/activities/{id}/intervals`、`POST /api/activities/{id}/clean`（尖峰修复/选区屏蔽/剪裁）及 `POST /api/activities/{id}/extract-workout`（反提取为结构化课表）；单活动地图新增与时间轴悬停光标的实时双向联动。
+- **日历指挥台与双 FTP / 赛季**：日历扩展支持比赛 (`race` A/B/C)、备注、周目标 (`target`)、赛季 (`season`)、生病 (`sick`)、受伤 (`injured`)、假期 (`holiday`) 并投射到 PMC 曲线；活动卡片内嵌 Skyline 强度缩略条，日格顶部显示紧凑健康条，周汇总栏新增 TSS 目标进度条与 7 区间/TID 分布；设置页新增室外/室内双 FTP 与自定义赛季管理。
+- **体能与多周期功率实验室**：PMC 新增 TSB 绝对值 / `%健康度` 相对模式切换、周爬坡率 Ramp Rate 与滚动 eFTP/EF 长期趋势；新增独立「功率曲线」标签（多周期/自定义赛季同图对比、前置 0–2000kJ 耐久性衰减曲线与 Coggan 分级）；恢复页新增每日主观状态打卡（支持回写 Intervals.icu）。
+- **周期汇总 (`Totals`) 与叠图对比 (`Compare`)**：新增 `backend/app/routers/analytics.py`，在体能页整合「统计与对比」标签，提供月度统计表（含月均 ± SD 与 CSV 导出）、TID 六类强度分布定型、跨期累计进度与功率/心率效率对比，以及 2–4 条活动 1Hz 曲线直接叠图对比。
+
+---
+
 ## [0.1.14] - 2026-12-23
 
 ### Changed

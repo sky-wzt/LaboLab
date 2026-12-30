@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
 import type * as echarts from 'echarts'
-import { Activity, HeartPulse, SlidersHorizontal, Zap } from 'lucide-react'
+import { Activity, BarChart3, Flame, HeartPulse, SlidersHorizontal, Zap } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
 import { EChartBox } from '@/components/EChartBox'
+import { PowerCurvesTab, TotalsAndCompareTab, WellnessCheckinCard } from './FitnessDeepPanels'
 
 const EFTP_MIN_DUR_PRESETS = [
   { sec: 180, label: '3m' },
@@ -37,9 +39,19 @@ const DUR_LABELS: Record<number, string> = {
 }
 
 export function FitnessPage() {
-  const [tab, setTab] = useState<'load' | 'wellness'>('load')
+  const [searchParams] = useSearchParams()
+  const initTab = searchParams.get('tab')
+  const initIds = (searchParams.get('ids') || '')
+    .split(',')
+    .map((x) => Number(x))
+    .filter((n) => Number.isFinite(n) && n > 0)
+
+  const [tab, setTab] = useState<'load' | 'power' | 'compare' | 'wellness'>(
+    initTab === 'compare' || initTab === 'power' || initTab === 'wellness' ? initTab : 'load'
+  )
   const [days, setDays] = useState(90)
   const [sportScope, setSportScope] = useState<'cycling' | 'all'>('cycling')
+  const [formMode, setFormMode] = useState<'abs' | 'pct'>('abs')
   const [zoneMode, setZoneMode] = useState<'minutes' | 'pcts'>('minutes')
   const [mmpUnit, setMmpUnit] = useState<'w' | 'wkg'>('w')
   const [eftpMinDur, setEftpMinDur] = useState<number | undefined>(undefined)
@@ -87,8 +99,27 @@ export function FitnessPage() {
     const ctlFut = list.map((x, i) => (i >= splitAt ? x.ctl : null))
     const atlHist = list.map((x, i) => (i <= splitAt ? x.atl : null))
     const atlFut = list.map((x, i) => (i >= splitAt ? x.atl : null))
-    const tsbAll = list.map((x) => x.tsb)
+    const tsbAll = list.map((x) => (formMode === 'pct' ? x.tsb_pct ?? 0 : x.tsb))
     const tssBars = list.map((x) => (x.tss > 0 ? x.tss : null))
+    const eventMarks = (fit?.events || [])
+      .filter((ev: any) => dates.includes(ev.d))
+      .map((ev: any) => {
+        const pt = list.find((x) => x.date === ev.d)
+        const color =
+          ev.item_type === 'race'
+            ? '#f59e0b'
+            : ev.item_type === 'sick' || ev.item_type === 'injured'
+            ? '#f43f5e'
+            : ev.item_type === 'season'
+            ? '#10b981'
+            : '#a855f7'
+        return {
+          name: ev.title,
+          coord: [ev.d, pt?.ctl ?? 0],
+          value: ev.item_type === 'race' ? ev.race_priority || 'R' : ev.item_type === 'sick' ? '病' : ev.item_type === 'injured' ? '伤' : '注',
+          itemStyle: { color },
+        }
+      })
 
     return {
       backgroundColor: 'transparent',
@@ -104,8 +135,8 @@ export function FitnessPage() {
         data: ['CTL 体能', 'ATL 疲劳', 'TSB 状态', '日 TSS'],
       },
       grid: [
-        { left: 48, right: 48, top: 36, height: '50%' },
-        { left: 48, right: 48, top: '64%', height: '22%' },
+        { left: 56, right: 48, top: 36, height: '48%' },
+        { left: 56, right: 48, top: '64%', height: '21%' },
       ],
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
       xAxis: [
@@ -115,7 +146,7 @@ export function FitnessPage() {
       yAxis: [
         { type: 'value', gridIndex: 0, name: 'CTL / ATL', nameTextStyle: { color: '#94a3b8', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b', type: 'dashed' } }, axisLabel: { color: '#94a3b8', fontSize: 10 } },
         { type: 'value', gridIndex: 0, position: 'right', name: 'TSS', nameTextStyle: { color: '#64748b', fontSize: 10 }, splitLine: { show: false }, axisLabel: { color: '#64748b', fontSize: 10 } },
-        { type: 'value', gridIndex: 1, name: 'TSB', nameTextStyle: { color: '#10b981', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b', type: 'dashed' } }, axisLabel: { color: '#94a3b8', fontSize: 10 } },
+        { type: 'value', gridIndex: 1, name: formMode === 'pct' ? 'Form %' : 'TSB', nameTextStyle: { color: '#10b981', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b', type: 'dashed' } }, axisLabel: { color: '#94a3b8', fontSize: 10, formatter: formMode === 'pct' ? '{value}%' : '{value}' } },
       ],
       dataZoom: [
         { type: 'inside', xAxisIndex: [0, 1] },
@@ -123,7 +154,18 @@ export function FitnessPage() {
       ],
       series: [
         { name: '日 TSS', type: 'bar', xAxisIndex: 0, yAxisIndex: 1, barMaxWidth: 6, itemStyle: { color: 'rgba(245,158,11,0.28)' }, data: tssBars },
-        { name: 'CTL 体能', type: 'line', xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, smooth: 0.2, lineStyle: { width: 2.2, color: '#22d3ee' }, itemStyle: { color: '#22d3ee' }, data: ctlHist },
+        {
+          name: 'CTL 体能',
+          type: 'line',
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          showSymbol: false,
+          smooth: 0.2,
+          lineStyle: { width: 2.2, color: '#22d3ee' },
+          itemStyle: { color: '#22d3ee' },
+          markPoint: eventMarks.length ? { symbolSize: 24, label: { color: '#0f172a', fontSize: 9, fontWeight: 'bold' }, data: eventMarks } : undefined,
+          data: ctlHist,
+        },
         { name: 'CTL 预测', type: 'line', xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, smooth: 0.2, lineStyle: { width: 1.8, type: 'dashed', color: '#22d3ee' }, data: ctlFut },
         { name: 'ATL 疲劳', type: 'line', xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, smooth: 0.2, lineStyle: { width: 1.8, color: '#f43f5e' }, itemStyle: { color: '#f43f5e' }, data: atlHist },
         { name: 'ATL 预测', type: 'line', xAxisIndex: 0, yAxisIndex: 0, showSymbol: false, smooth: 0.2, lineStyle: { width: 1.5, type: 'dashed', color: '#f43f5e' }, data: atlFut },
@@ -148,6 +190,30 @@ export function FitnessPage() {
         },
       ],
     }
+  }, [fit, formMode])
+
+  // 1b. eFTP & Aerobic EF Long-Term Trend Chart
+  const trendOption = useMemo<echarts.EChartsOption>(() => {
+    const eftpList: any[] = fit?.eftp_history || []
+    const efList: any[] = fit?.ef_history || []
+    const dateSet = Array.from(new Set([...eftpList.map((x) => x.date), ...efList.map((x) => x.date)])).sort()
+    const eftpMap = new Map(eftpList.map((x) => [x.date, x.eftp]))
+    const efMap = new Map(efList.map((x) => [x.date, x.ef]))
+    return {
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'axis', backgroundColor: '#0f131b', borderColor: '#1e293b', textStyle: { color: '#e2e8f0', fontSize: 11 } },
+      legend: { top: 0, textStyle: { color: '#94a3b8', fontSize: 11 } },
+      grid: { left: 46, right: 46, top: 30, bottom: 26 },
+      xAxis: { type: 'category', data: dateSet.map((d) => d.slice(5)), axisLabel: { color: '#64748b', fontSize: 10 } },
+      yAxis: [
+        { type: 'value', name: 'eFTP (W)', scale: true, splitLine: { lineStyle: { color: '#1e293b', type: 'dashed' } }, axisLabel: { color: '#f59e0b', fontSize: 10 } },
+        { type: 'value', name: 'EF', position: 'right', scale: true, splitLine: { show: false }, axisLabel: { color: '#10b981', fontSize: 10 } },
+      ],
+      series: [
+        { name: '滚动 eFTP (W)', type: 'line', yAxisIndex: 0, smooth: 0.25, connectNulls: true, lineStyle: { width: 2.2, color: '#f59e0b' }, itemStyle: { color: '#f59e0b' }, data: dateSet.map((d) => eftpMap.get(d) ?? null) },
+        { name: '有氧效率 EF', type: 'scatter', yAxisIndex: 1, symbolSize: 6, itemStyle: { color: 'rgba(16,185,129,0.75)' }, data: dateSet.map((d) => efMap.get(d) ?? null) },
+      ],
+    }
   }, [fit])
 
   // 2. Weekly 7-Zone Distribution (Minutes vs Percentage)
@@ -159,7 +225,11 @@ export function FitnessPage() {
     return {
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, backgroundColor: '#0f131b', borderColor: '#1e293b', textStyle: { color: '#e2e8f0', fontSize: 11 } },
-      legend: { top: 0, textStyle: { color: '#94a3b8', fontSize: 10 } },
+      legend: {
+        top: 0,
+        textStyle: { color: '#94a3b8', fontSize: 10 },
+        data: showBbValleyLine ? ['Body Battery 区间', '平均压力', '谷值电量'] : ['Body Battery 区间', '平均压力'],
+      },
       grid: { left: 42, right: 16, top: 34, bottom: 26 },
       xAxis: { type: 'category', data: labels, axisLabel: { color: '#94a3b8', fontSize: 10 }, axisLine: { lineStyle: { color: '#334155' } } },
       yAxis: {
@@ -214,12 +284,13 @@ export function FitnessPage() {
     return {
       backgroundColor: 'transparent',
       radar: {
-        radius: '64%',
+        radius: '52%',
+        center: ['50%', '52%'],
         indicator: [
-          { name: `5s 冲刺\n${fit?.phenotype?.w_per_kg?.['5s'] ?? 0} W/kg`, max: 100 },
-          { name: `1m 无氧\n${fit?.phenotype?.w_per_kg?.['1m'] ?? 0} W/kg`, max: 100 },
-          { name: `5m VO2\n${fit?.phenotype?.w_per_kg?.['5m'] ?? 0} W/kg`, max: 100 },
-          { name: `20m 阈值\n${fit?.phenotype?.w_per_kg?.['20m'] ?? 0} W/kg`, max: 100 },
+          { name: `5s 冲刺\n${fit?.phenotype?.w_per_kg?.['5s'] ?? 0}`, max: 100 },
+          { name: `1m 无氧\n${fit?.phenotype?.w_per_kg?.['1m'] ?? 0}`, max: 100 },
+          { name: `5m VO2\n${fit?.phenotype?.w_per_kg?.['5m'] ?? 0}`, max: 100 },
+          { name: `20m 阈值\n${fit?.phenotype?.w_per_kg?.['20m'] ?? 0}`, max: 100 },
         ],
         axisName: { color: '#cbd5e1', fontSize: 11 },
         splitArea: { areaStyle: { color: ['rgba(30,41,59,0.25)', 'rgba(15,23,42,0.4)'] } },
@@ -284,7 +355,7 @@ export function FitnessPage() {
     return {
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis', backgroundColor: '#0f131b', borderColor: '#1e293b', textStyle: { color: '#e2e8f0', fontSize: 11 } },
-      grid: { left: 44, right: 44, top: 24, bottom: 26 },
+      grid: { left: 48, right: 48, top: 34, bottom: 26 },
       xAxis: { type: 'category', data: dates, axisLabel: { color: '#94a3b8', fontSize: 10 } },
       yAxis: [
         { type: 'value', name: 'HRV (ms)', scale: true, splitLine: { lineStyle: { color: '#1e293b', type: 'dashed' } }, axisLabel: { color: '#94a3b8', fontSize: 10 } },
@@ -327,7 +398,11 @@ export function FitnessPage() {
     return {
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis', backgroundColor: '#0f131b', borderColor: '#1e293b', textStyle: { color: '#e2e8f0', fontSize: 11 } },
-      legend: { top: 0, textStyle: { color: '#94a3b8', fontSize: 10 } },
+      legend: {
+        top: 0,
+        textStyle: { color: '#94a3b8', fontSize: 10 },
+        data: showBbValleyLine ? ['Body Battery 区间', '平均压力', '谷值电量'] : ['Body Battery 区间', '平均压力'],
+      },
       grid: { left: 40, right: 16, top: 30, bottom: 26 },
       xAxis: { type: 'category', data: dates, axisLabel: { color: '#94a3b8', fontSize: 10 } },
       yAxis: { type: 'value', max: 100, splitLine: { lineStyle: { color: '#1e293b', type: 'dashed' } }, axisLabel: { color: '#94a3b8', fontSize: 10 } },
@@ -343,7 +418,11 @@ export function FitnessPage() {
     return {
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis', backgroundColor: '#0f131b', borderColor: '#1e293b', textStyle: { color: '#e2e8f0', fontSize: 11 } },
-      legend: { top: 0, textStyle: { color: '#94a3b8', fontSize: 10 } },
+      legend: {
+        top: 0,
+        textStyle: { color: '#94a3b8', fontSize: 10 },
+        data: showBbValleyLine ? ['Body Battery 区间', '平均压力', '谷值电量'] : ['Body Battery 区间', '平均压力'],
+      },
       grid: { left: 42, right: 42, top: 32, bottom: 26 },
       xAxis: { type: 'category', data: dates, axisLabel: { color: '#94a3b8', fontSize: 10 } },
       yAxis: [
@@ -367,7 +446,7 @@ export function FitnessPage() {
     <div className="w-full space-y-5 p-6">
       {/* Top Controls Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
+        <div className="flex flex-wrap rounded-lg border border-slate-800 bg-[#0f131b] p-0.5 text-xs">
           <button
             onClick={() => setTab('load')}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 ${
@@ -377,12 +456,28 @@ export function FitnessPage() {
             <Activity className="h-3.5 w-3.5" /> 体能与负荷
           </button>
           <button
+            onClick={() => setTab('power')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 ${
+              tab === 'power' ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5" /> 功率曲线
+          </button>
+          <button
+            onClick={() => setTab('compare')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 ${
+              tab === 'compare' ? 'bg-violet-500/20 text-violet-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <BarChart3 className="h-3.5 w-3.5" /> 统计与对比
+          </button>
+          <button
             onClick={() => setTab('wellness')}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 ${
               tab === 'wellness' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-white'
             }`}
           >
-            <HeartPulse className="h-3.5 w-3.5" /> 健康与恢复
+            <HeartPulse className="h-3.5 w-3.5" /> 恢复与打卡
           </button>
         </div>
 
@@ -419,10 +514,14 @@ export function FitnessPage() {
         </div>
       </div>
 
-      {tab === 'load' ? (
+      {tab === 'power' ? (
+        <PowerCurvesTab />
+      ) : tab === 'compare' ? (
+        <TotalsAndCompareTab initialCompareIds={initIds} />
+      ) : tab === 'load' ? (
         <>
           {/* Current PMC + eFTP Summary Ribbon */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 font-mono tabular-nums">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-6 font-mono tabular-nums">
             <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-3.5">
               <div className="font-sans text-[11px] text-slate-400">CTL 长期体能</div>
               <div className="mt-1 text-2xl font-semibold text-cyan-300">{fit?.current?.ctl ?? 0}</div>
@@ -432,8 +531,28 @@ export function FitnessPage() {
               <div className="mt-1 text-2xl font-semibold text-rose-300">{fit?.current?.atl ?? 0}</div>
             </div>
             <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-3.5">
-              <div className="font-sans text-[11px] text-slate-400">TSB 竞技状态</div>
-              <div className="mt-1 text-2xl font-semibold text-emerald-300">{fit?.current?.tsb ?? 0}</div>
+              <div className="flex items-center justify-between">
+                <span className="font-sans text-[11px] text-slate-400">TSB 状态</span>
+                <button
+                  onClick={() => setFormMode((m) => (m === 'abs' ? 'pct' : 'abs'))}
+                  className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-300 hover:border-cyan-400"
+                >
+                  {formMode === 'pct' ? '%CTL' : '绝对'}
+                </button>
+              </div>
+              <div className="mt-1 text-2xl font-semibold text-emerald-300">
+                {formMode === 'pct' ? `${fit?.current?.tsb_pct ?? 0}%` : fit?.current?.tsb ?? 0}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-3.5">
+              <div className="font-sans text-[11px] text-slate-400">周爬坡率 Ramp</div>
+              <div
+                className={`mt-1 text-2xl font-semibold ${
+                  (fit?.current?.ramp_rate ?? 0) > 7 ? 'text-rose-400' : 'text-cyan-300'
+                }`}
+              >
+                {(fit?.current?.ramp_rate ?? 0) >= 0 ? `+${fit?.current?.ramp_rate ?? 0}` : fit?.current?.ramp_rate}
+              </div>
             </div>
             <div className="relative rounded-xl border border-slate-800/80 bg-[#0f131b] p-3.5">
               <div className="flex items-center justify-between gap-1">
@@ -536,13 +655,32 @@ export function FitnessPage() {
           {/* PMC Chart */}
           <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4">
             <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-semibold text-white">
-                PMC 绩效管理曲线（含未来 30 天日历课表虚线预测）
-              </span>
-              <span className="text-[11px] text-slate-500">滚轮缩放 · 虚线为未来计划推演</span>
+              <span className="text-xs font-semibold text-white">PMC 体能疲劳曲线</span>
+              <div className="flex rounded-md border border-slate-800 bg-[#090b10] p-0.5 text-[10px]">
+                <button
+                  onClick={() => setFormMode('abs')}
+                  className={`rounded px-2 py-0.5 ${formMode === 'abs' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
+                >
+                  绝对 TSB
+                </button>
+                <button
+                  onClick={() => setFormMode('pct')}
+                  className={`rounded px-2 py-0.5 ${formMode === 'pct' ? 'bg-slate-800 text-white' : 'text-slate-400'}`}
+                >
+                  % 健康度
+                </button>
+              </div>
             </div>
             <EChartBox option={pmcOption} height={360} />
           </div>
+
+          {/* eFTP & Aerobic EF Long-Term History */}
+          {(fit?.eftp_history?.length > 0 || fit?.ef_history?.length > 0) && (
+            <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4">
+              <div className="mb-2 text-xs font-semibold text-white">滚动 eFTP 与有氧效率 (EF) 演变趋势</div>
+              <EChartBox option={trendOption} height={240} />
+            </div>
+          )}
 
           {/* Weekly Zone Distribution + Rider Radar */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -628,6 +766,9 @@ export function FitnessPage() {
               </div>
             )}
           </div>
+
+          {/* Daily Subjective Check-in */}
+          <WellnessCheckinCard latest={latestW} />
 
           {/* HRV Chart */}
           <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4">

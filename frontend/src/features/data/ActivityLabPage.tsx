@@ -9,6 +9,13 @@ import { EChartBox } from '@/components/EChartBox'
 import { CompositeRouteMap, type CompositeRouteItem } from '@/features/geo/CompositeRouteMap'
 import type { MapStyleId } from '@/features/geo/mapPrefs'
 import {
+  ActivityToolsTab,
+  EditableIntervalsPanel,
+  ExtendedMetricsRibbon,
+  HrDeepTab,
+  PowerDeepTab,
+} from './ActivityDeepPanels'
+import {
   CYCLING_SUBTYPE_LIST,
   OTHER_SPORT_TYPE_LIST,
   getActivityTypeMeta,
@@ -55,6 +62,10 @@ export function ActivityLabPage() {
   const [zoneUnit, setZoneUnit] = useState<'time' | 'pct'>('time')
   const [sliceRange, setSliceRange] = useState<[number, number] | null>(null)
   const [activeIntervalIdx, setActiveIntervalIdx] = useState<number | null>(null)
+  const [activeTab, setActiveTab] = useState<'timeline' | 'power' | 'hr' | 'intervals' | 'tools'>('timeline')
+  const [showExtended, setShowExtended] = useState(true)
+  const [excludeWarmup, setExcludeWarmup] = useState(0)
+  const [hoverCoord, setHoverCoord] = useState<[number, number] | null>(null)
 
   const [editOpen, setEditOpen] = useState(false)
   const [editForm, setEditForm] = useState({ name: '', feel: '', rpe: '', description: '' })
@@ -78,8 +89,8 @@ export function ActivityLabPage() {
   })
 
   const { data: analysis } = useQuery({
-    queryKey: ['activity-analysis', actId],
-    queryFn: () => api.getActivityAnalysis(actId),
+    queryKey: ['activity-analysis', actId, excludeWarmup],
+    queryFn: () => api.getActivityAnalysisV2(actId, excludeWarmup),
     enabled: !Number.isNaN(actId),
   })
 
@@ -419,10 +430,27 @@ export function ActivityLabPage() {
       }
     })
 
+    const rawLat = (s.lat || []) as (number | null)[]
+    const rawLng = (s.lng || []) as (number | null)[]
+    const keptLat = keptIdx.map((i) => rawLat[i])
+    const keptLng = keptIdx.map((i) => rawLng[i])
+
+    chart.off('updateAxisPointer')
+    chart.on('updateAxisPointer', (ev: any) => {
+      const ax = ev?.axesInfo?.[0]
+      if (!ax || ax.value == null) return
+      const idx = Math.max(0, Math.min(keptLat.length - 1, Math.round(ax.value)))
+      const la = keptLat[idx]
+      const ln = keptLng[idx]
+      if (la != null && ln != null && Number.isFinite(la) && Number.isFinite(ln)) {
+        setHoverCoord([la, ln])
+      }
+    })
+
     const onResize = () => chart.resize()
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
-  }, [streamData, lanes, xAxisMode, hidePauses, sliceRange])
+  }, [streamData, lanes, xAxisMode, hidePauses, sliceRange, activeTab])
 
   // Build single-ride route item for Gaode City-Map CompositeRouteMap
   const singleRouteItems = useMemo<CompositeRouteItem[]>(() => {
@@ -682,8 +710,106 @@ export function ActivityLabPage() {
         ))}
       </div>
 
+      {/* Best Interval Chips + Extended Toggle + 5-Tab Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ['timeline', '时间线'],
+              ['power', '功率'],
+              ['hr', '心率'],
+              ['intervals', '间歇与数据'],
+              ['tools', '清洗与工具'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setActiveTab(id)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                activeTab === id
+                  ? 'bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-500/40'
+                  : 'border border-slate-800 bg-[#0f131b] text-slate-400 hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+          <button
+            onClick={() => setShowExtended((v) => !v)}
+            className={`rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
+              showExtended
+                ? 'border-slate-700 bg-slate-800/60 text-slate-200'
+                : 'border-slate-800 bg-[#0f131b] text-slate-500'
+            }`}
+          >
+            扩展指标 {showExtended ? '▾' : '▸'}
+          </button>
+        </div>
+
+        {analysis?.best_interval_chips?.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {analysis.best_interval_chips.map((chip: any) => (
+              <button
+                key={`${chip.first_index}-${chip.label}`}
+                onClick={() => {
+                  setActiveTab('timeline')
+                  setActiveIntervalIdx(chip.first_index)
+                  setSliceRange([chip.start_sec, chip.end_sec])
+                }}
+                className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 font-mono text-[11px] text-amber-300 transition hover:bg-amber-500/20"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {showExtended && (
+        <ExtendedMetricsRibbon ext={analysis?.extended_metrics} decoupling={analysis?.decoupling_detail} />
+      )}
+
+      {activeTab === 'power' && (
+        <PowerDeepTab
+          analysis={analysis}
+          excludeWarmup={excludeWarmup}
+          onChangeExcludeWarmup={setExcludeWarmup}
+        />
+      )}
+
+      {activeTab === 'hr' && <HrDeepTab analysis={analysis} />}
+
+      {activeTab === 'intervals' && (
+        <EditableIntervalsPanel
+          activityId={actId}
+          analysis={analysis}
+          activeIntervalIdx={activeIntervalIdx}
+          onSelectInterval={(idx, s, e) => {
+            setActiveIntervalIdx(idx)
+            setSliceRange([s, e])
+            setActiveTab('timeline')
+          }}
+          onStatusMsg={(msg) => {
+            setEditMsg(msg)
+            setTimeout(() => setEditMsg(null), 4000)
+          }}
+        />
+      )}
+
+      {activeTab === 'tools' && (
+        <ActivityToolsTab
+          activityId={actId}
+          activityTitle={detail.title}
+          sliceRange={sliceRange}
+          onStatusMsg={(msg) => {
+            setEditMsg(msg)
+            setTimeout(() => setEditMsg(null), 4000)
+          }}
+        />
+      )}
+
       {/* ICU Synchronized Multi-Lane Telemetry + Live 1Hz Slice */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className={activeTab === 'timeline' ? 'grid grid-cols-1 gap-4 lg:grid-cols-12' : 'hidden'}>
         <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-9">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             {/* Lane Toggle Pills */}
@@ -1003,6 +1129,7 @@ export function ActivityLabPage() {
                 showLabels={singleMapLabels}
                 renderMode="lines"
                 selectedId={detail.id}
+                cursorPoint={hoverCoord}
                 fitAllRoutes
                 compact
                 height={272}

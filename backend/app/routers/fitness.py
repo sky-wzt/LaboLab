@@ -3,14 +3,39 @@ from __future__ import annotations
 import json
 import math
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Query
+import numpy as np
+import pyarrow.parquet as pq
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
 
 from app.deps import get_db
-from app.engine.metrics import MMP_DURATIONS, estimate_eftp_morton
+from app.engine.metrics import (
+    MMP_DURATIONS,
+    compute_coggan_profile,
+    compute_fatigued_mmp,
+    estimate_eftp_morton,
+)
 
 router = APIRouter(prefix="/api/fitness", tags=["fitness"])
+
+
+class WellnessCheckinRequest(BaseModel):
+    weight_kg: float | None = None
+    resting_hr: int | None = None
+    hrv_ms: float | None = None
+    sleep_score: int | None = None
+    sleep_duration_sec: int | None = None
+    soreness: int | None = None
+    fatigue: int | None = None
+    stress_avg: int | None = None
+    mood: int | None = None
+    motivation: int | None = None
+    hydration: int | None = None
+    notes: str | None = None
+    push_icu: bool = False
 
 
 def _aggregate_mmp(rows: list[dict[str, Any]], cutoff: str | None = None) -> dict[str, float]:
@@ -107,11 +132,23 @@ def get_fitness_summary(
             """
             SELECT target_date AS d, item_type, title, race_priority, note_tag
             FROM calendar_items
-            WHERE item_type IN ('race', 'note')
+            WHERE item_type IN ('race', 'note', 'sick', 'injured', 'holiday', 'season')
               AND target_date BETWEEN ? AND ?
             ORDER BY target_date ASC
             """,
             ((today - timedelta(days=days)).isoformat(), (today + timedelta(days=future_days)).isoformat()),
+        ).fetchall()
+
+        ef_rows = conn.execute(
+            f"""
+            SELECT DATE(start_time) AS d, efficiency_factor, aerobic_decoupling_pct, normalized_power, avg_hr, title
+            FROM activities
+            WHERE record_status = 'active' {sport_filter}
+              AND DATE(start_time) >= ?
+              AND efficiency_factor IS NOT NULL AND efficiency_factor > 0
+            ORDER BY start_time ASC
+            """,
+            ((today - timedelta(days=days)).isoformat(),),
         ).fetchall()
 
         zone_rows = conn.execute(
@@ -152,6 +189,7 @@ def get_fitness_summary(
     k_atl = 1.0 - math.exp(-1.0 / float(tau_atl))
 
     pmc_series: list[dict[str, Any]] = []
+    ctl_history_map: dict[str, float] = {}
     cur = sim_start
     while cur <= view_end:
         ds = cur.isoformat()
@@ -160,8 +198,12 @@ def get_fitness_summary(
             actual_by_day.get(ds, 0.0) + (planned_by_day.get(ds, 0.0) if cur == today else 0.0)
         )
         tsb = ctl - atl
+        tsb_pct = round((tsb / ctl) * 100.0, 1) if ctl > 5.0 else 0.0
         ctl = ctl + (tss - ctl) * k_ctl
         atl = atl + (tss - atl) * k_atl
+        ctl_history_map[ds] = ctl
+        prev_7_ctl = ctl_history_map.get((cur - timedelta(days=7)).isoformat(), ctl)
+        ramp_rate = round(ctl - prev_7_ctl, 1)
         if cur >= view_start:
             pmc_series.append(
                 {
@@ -171,6 +213,8 @@ def get_fitness_summary(
                     "ctl": round(ctl, 1),
                     "atl": round(atl, 1),
                     "tsb": round(tsb, 1),
+                    "tsb_pct": tsb_pct,
+                    "ramp_rate": ramp_rate,
                 }
             )
         cur += timedelta(days=1)
@@ -246,17 +290,60 @@ def get_fitness_summary(
         p5 / weight_kg if weight_kg > 0 else 0,
         p20 / weight_kg if weight_kg > 0 else 0,
     )
+    coggan_profile = compute_coggan_profile(mmp_90d if has_90d else mmp_all, weight_kg, eftp_detail)
 
-    today_pt = next((x for x in reversed(pmc_series) if not x["is_future"]), {"ctl": 0, "atl": 0, "tsb": 0})
+    # Weekly rolling 42-day eFTP trajectory across view window
+    eftp_history: list[dict[str, Any]] = []
+    parsed_mmp_rows: list[tuple[str, dict[str, float]]] = []
+    for r in mmp_dicts:
+        try:
+            parsed_mmp_rows.append((r["d"], json.loads(r["mmp_json"])))
+        except Exception:
+            continue
+    if parsed_mmp_rows:
+        step_d = max(7, days // 26)
+        cursor_d = view_start
+        while cursor_d <= today:
+            ds = cursor_d.isoformat()
+            w_start = (cursor_d - timedelta(days=42)).isoformat()
+            win_best: dict[str, float] = {}
+            for rd, rm in parsed_mmp_rows:
+                if w_start <= rd <= ds:
+                    for k, v in rm.items():
+                        fv = float(v)
+                        if fv > win_best.get(k, 0.0):
+                            win_best[k] = fv
+            if win_best:
+                est_pt = estimate_eftp_morton(win_best, min_duration_sec=effective_min_dur, ftp_fallback=ftp_cfg)
+                eftp_history.append({"date": ds, "eftp": est_pt["eftp"], "w_prime_kj": round(est_pt["w_prime_j"] / 1000.0, 1)})
+            cursor_d += timedelta(days=step_d)
+
+    ef_history = [
+        {
+            "date": r["d"],
+            "ef": round(float(r["efficiency_factor"]), 3),
+            "decoupling_pct": round(float(r["aerobic_decoupling_pct"]), 1) if r["aerobic_decoupling_pct"] is not None else None,
+            "np": r["normalized_power"],
+            "avg_hr": r["avg_hr"],
+            "title": r["title"],
+        }
+        for r in ef_rows
+    ]
+
+    today_pt = next((x for x in reversed(pmc_series) if not x["is_future"]), {"ctl": 0, "atl": 0, "tsb": 0, "tsb_pct": 0, "ramp_rate": 0})
     return {
         "current": today_pt,
         "eftp": eftp,
         "eftp_detail": eftp_detail,
         "ftp_configured": ftp_cfg,
+        "indoor_ftp_configured": profile.get("indoor_ftp_w"),
         "weight_kg": weight_kg,
         "pmc_series": pmc_series,
         "events": [dict(e) for e in event_rows],
         "weekly_zones": weekly_zones,
+        "eftp_history": eftp_history,
+        "ef_history": ef_history,
+        "coggan_profile": coggan_profile,
         "mmp": {
             "durations": MMP_DURATIONS,
             "d30": mmp_30d,
@@ -267,6 +354,207 @@ def get_fitness_summary(
         },
         "phenotype": phenotype,
     }
+
+
+@router.get("/power-curves")
+def get_multi_period_power_curves(
+    preload_kj: float = Query(default=0.0, ge=0.0, le=5000.0),
+    scope: str = Query(default="all", pattern="^(all|indoor|outdoor)$"),
+):
+    """Multi-period MMP comparison + Intervals.icu-style fatigued durability curve (after preload_kj kJ)."""
+    db = get_db()
+    today = date.today()
+    profile = db.get_effective_profile()
+    weight_kg = float(profile.get("weight_kg") or 68.0)
+    ftp_cfg = float(profile.get("ftp_w") or 250.0)
+
+    scope_sql = ""
+    if scope == "indoor":
+        scope_sql = "AND activity_type IN ('indoor_trainer', 'virtual_ride')"
+    elif scope == "outdoor":
+        scope_sql = "AND activity_type NOT IN ('indoor_trainer', 'virtual_ride')"
+
+    with db.connect() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT id, DATE(start_time) AS d, activity_type, mmp_json, parquet_file_path, calories_kj
+            FROM activities
+            WHERE record_status = 'active' AND sport_type = 'cycling' {scope_sql}
+            ORDER BY start_time DESC
+            """
+        ).fetchall()
+        seasons_raw = conn.execute(
+            "SELECT setting_value FROM system_settings WHERE setting_key = 'seasons_json'"
+        ).fetchone()
+
+    seasons: list[dict[str, str]] = []
+    if seasons_raw and seasons_raw["setting_value"]:
+        try:
+            seasons = json.loads(seasons_raw["setting_value"])
+        except Exception:
+            seasons = []
+
+    windows: list[dict[str, Any]] = [
+        {"id": "42d", "label": "近 42 天", "start": (today - timedelta(days=42)).isoformat(), "end": today.isoformat()},
+        {"id": "90d", "label": "近 90 天", "start": (today - timedelta(days=90)).isoformat(), "end": today.isoformat()},
+        {"id": "this_year", "label": f"{today.year} 今年", "start": f"{today.year}-01-01", "end": f"{today.year}-12-31"},
+        {"id": "last_year", "label": f"{today.year - 1} 去年", "start": f"{today.year - 1}-01-01", "end": f"{today.year - 1}-12-31"},
+        {"id": "all", "label": "全历史", "start": "1900-01-01", "end": "2999-12-31"},
+    ]
+    for idx, s in enumerate(seasons[:6]):
+        if s.get("name") and s.get("start") and s.get("end"):
+            windows.append({"id": f"season_{idx}", "label": s["name"], "start": s["start"], "end": s["end"]})
+
+    # Pre-load fatigued MMP if preload_kj > 0 (only reads Parquet for activities with >= preload_kj)
+    act_mmp_cache: list[tuple[str, dict[str, float]]] = []
+    for r in rows:
+        if preload_kj <= 0:
+            if not r["mmp_json"]:
+                continue
+            try:
+                act_mmp_cache.append((r["d"], json.loads(r["mmp_json"])))
+            except Exception:
+                continue
+        else:
+            if float(r["calories_kj"] or 0.0) < preload_kj:
+                continue
+            pp = Path(r["parquet_file_path"] or "")
+            if not pp.exists():
+                continue
+            try:
+                pdf = pq.read_table(str(pp), columns=["power"]).to_pandas()
+                fmmp = compute_fatigued_mmp(pdf["power"].to_numpy(dtype=np.float64), preload_kj=preload_kj)
+                if fmmp:
+                    act_mmp_cache.append((r["d"], fmmp))
+            except Exception:
+                continue
+
+    curves: list[dict[str, Any]] = []
+    for w in windows:
+        best: dict[str, float] = {}
+        act_cnt = 0
+        for rd, m in act_mmp_cache:
+            if w["start"] <= rd <= w["end"]:
+                act_cnt += 1
+                for k, v in m.items():
+                    fv = float(v)
+                    if fv > best.get(k, 0.0):
+                        best[k] = round(fv, 1)
+        est = estimate_eftp_morton(best, min_duration_sec=180, ftp_fallback=ftp_cfg) if best else None
+        curves.append(
+            {
+                "id": w["id"],
+                "label": w["label"],
+                "start": w["start"],
+                "end": w["end"],
+                "activity_count": act_cnt,
+                "mmp": best,
+                "eftp": est["eftp"] if est else None,
+                "w_prime_kj": round(est["w_prime_j"] / 1000.0, 1) if est else None,
+                "model_curve": est["model_curve"] if est else {},
+            }
+        )
+
+    best_90 = next((c["mmp"] for c in curves if c["id"] == "90d"), {})
+    best_all = next((c["mmp"] for c in curves if c["id"] == "all"), {})
+    ref_mmp = best_90 or best_all
+    ref_est = estimate_eftp_morton(ref_mmp, min_duration_sec=180, ftp_fallback=ftp_cfg) if ref_mmp else None
+    coggan = compute_coggan_profile(ref_mmp, weight_kg, ref_est)
+
+    return {
+        "durations": MMP_DURATIONS,
+        "preload_kj": preload_kj,
+        "scope": scope,
+        "weight_kg": weight_kg,
+        "curves": curves,
+        "coggan_profile": coggan,
+    }
+
+
+@router.put("/wellness/{day}")
+def upsert_wellness_checkin(day: str, payload: WellnessCheckinRequest):
+    """Save daily subjective & objective wellness check-in locally (and optionally sync to ICU)."""
+    day_str = day[:10]
+    try:
+        date.fromisoformat(day_str)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="日期格式应为 YYYY-MM-DD")
+
+    db = get_db()
+    fields = {
+        "weight_kg": payload.weight_kg,
+        "resting_hr": payload.resting_hr,
+        "hrv_ms": payload.hrv_ms,
+        "sleep_score": payload.sleep_score,
+        "sleep_duration_sec": payload.sleep_duration_sec,
+        "soreness": payload.soreness,
+        "fatigue": payload.fatigue,
+        "stress_avg": payload.stress_avg,
+        "mood": payload.mood,
+        "motivation": payload.motivation,
+        "hydration": payload.hydration,
+        "notes": payload.notes,
+    }
+    non_null = {k: v for k, v in fields.items() if v is not None}
+
+    with db.connect() as conn:
+        exists = conn.execute("SELECT date FROM daily_wellness WHERE date = ?", (day_str,)).fetchone()
+        if exists:
+            if non_null:
+                set_sql = ", ".join(f"{k} = ?" for k in non_null) + ", updated_at = CURRENT_TIMESTAMP"
+                conn.execute(f"UPDATE daily_wellness SET {set_sql} WHERE date = ?", list(non_null.values()) + [day_str])
+        else:
+            cols = ["date", "source"] + list(non_null.keys())
+            placeholders = ", ".join(["?"] * len(cols))
+            conn.execute(
+                f"INSERT INTO daily_wellness ({', '.join(cols)}) VALUES ({placeholders})",
+                [day_str, "manual"] + list(non_null.values()),
+            )
+        saved = dict(conn.execute("SELECT * FROM daily_wellness WHERE date = ?", (day_str,)).fetchone())
+
+    icu_status = "skipped"
+    if payload.push_icu:
+        try:
+            import requests
+            from app.engine.integrations import _load_cred
+
+            cred = _load_cred(db, "icu")
+            if cred and cred.get("athlete_id") and cred.get("api_key"):
+                icu_body: dict[str, Any] = {}
+                if payload.weight_kg is not None:
+                    icu_body["weight"] = payload.weight_kg
+                if payload.resting_hr is not None:
+                    icu_body["restingHR"] = payload.resting_hr
+                if payload.hrv_ms is not None:
+                    icu_body["hrv"] = payload.hrv_ms
+                if payload.sleep_score is not None:
+                    icu_body["sleepScore"] = payload.sleep_score
+                if payload.sleep_duration_sec is not None:
+                    icu_body["sleepSecs"] = payload.sleep_duration_sec
+                if payload.soreness is not None:
+                    icu_body["soreness"] = payload.soreness
+                if payload.fatigue is not None:
+                    icu_body["fatigue"] = payload.fatigue
+                if payload.mood is not None:
+                    icu_body["mood"] = payload.mood
+                if payload.motivation is not None:
+                    icu_body["motivation"] = payload.motivation
+                if payload.hydration is not None:
+                    icu_body["hydration"] = payload.hydration
+                if payload.notes is not None:
+                    icu_body["comments"] = payload.notes
+                if icu_body:
+                    resp = requests.put(
+                        f"https://intervals.icu/api/v1/athlete/{cred['athlete_id']}/wellness/{day_str}",
+                        auth=("API_KEY", cred["api_key"]),
+                        json=icu_body,
+                        timeout=15,
+                    )
+                    icu_status = "synced" if resp.ok else f"failed:{resp.status_code}"
+        except Exception as exc:
+            icu_status = f"error:{exc}"
+
+    return {"status": "ok", "icu_sync": icu_status, "wellness": saved}
 
 
 @router.get("/wellness")

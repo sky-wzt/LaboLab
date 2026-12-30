@@ -16,6 +16,7 @@ class ProfileCreate(BaseModel):
     effective_date: str
     weight_kg: float
     ftp_w: float
+    indoor_ftp_w: float | None = None
     cp_w: float | None = None
     w_prime_j: float = 20000.0
     max_hr: int | None = 190
@@ -23,6 +24,16 @@ class ProfileCreate(BaseModel):
     rhr: int | None = 52
     power_zones: list[float] | None = None
     hr_zones: list[float] | None = None
+
+
+class SeasonItem(BaseModel):
+    name: str
+    start: str
+    end: str
+
+
+class SeasonsSaveRequest(BaseModel):
+    seasons: list[SeasonItem]
 
 
 class SettingsPatch(BaseModel):
@@ -63,11 +74,12 @@ def upsert_profile(payload: ProfileCreate):
         conn.execute(
             """
             INSERT INTO physiological_profiles
-            (effective_date, weight_kg, ftp_w, cp_w, w_prime_j, max_hr, lthr, rhr, power_zones_json, hr_zones_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (effective_date, weight_kg, ftp_w, indoor_ftp_w, cp_w, w_prime_j, max_hr, lthr, rhr, power_zones_json, hr_zones_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(effective_date) DO UPDATE SET
                 weight_kg = excluded.weight_kg,
                 ftp_w = excluded.ftp_w,
+                indoor_ftp_w = excluded.indoor_ftp_w,
                 cp_w = excluded.cp_w,
                 w_prime_j = excluded.w_prime_j,
                 max_hr = excluded.max_hr,
@@ -80,6 +92,7 @@ def upsert_profile(payload: ProfileCreate):
                 payload.effective_date[:10],
                 payload.weight_kg,
                 payload.ftp_w,
+                payload.indoor_ftp_w,
                 cp_w,
                 payload.w_prime_j,
                 payload.max_hr,
@@ -152,3 +165,32 @@ def list_bikes():
     with db.connect() as conn:
         rows = conn.execute("SELECT * FROM bikes ORDER BY is_default DESC, id ASC").fetchall()
     return [dict(r) for r in rows]
+
+
+@router.get("/seasons")
+def get_seasons():
+    db = get_db()
+    raw = db.get_setting("seasons_json", "[]")
+    try:
+        seasons = json.loads(raw)
+    except Exception:
+        seasons = []
+    return {"seasons": seasons}
+
+
+@router.put("/seasons")
+def save_seasons(payload: SeasonsSaveRequest):
+    db = get_db()
+    data = [{"name": s.name.strip(), "start": s.start[:10], "end": s.end[:10]} for s in payload.seasons if s.name.strip()]
+    with db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO system_settings (setting_key, setting_value, updated_at)
+            VALUES ('seasons_json', ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(setting_key) DO UPDATE SET
+                setting_value = excluded.setting_value,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (json.dumps(data, ensure_ascii=False),),
+        )
+    return {"status": "ok", "seasons": data}

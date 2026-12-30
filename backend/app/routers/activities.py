@@ -19,7 +19,22 @@ from app.engine.fusion import (
     unmerge_activity,
 )
 from app.engine.ingest import _write_parquet, auto_pair_calendar, ingest_file, toggle_activity_gcj02
-from app.engine.metrics import MMP_DURATIONS, compute_np, detect_intervals, lttb_indices, summarize_activity
+from app.engine.metrics import (
+    MMP_DURATIONS,
+    clean_activity_streams,
+    compute_best_interval_chips,
+    compute_cumulative_hr,
+    compute_decoupling_detail,
+    compute_extended_metrics,
+    compute_hr_histogram,
+    compute_np,
+    compute_power_histogram,
+    compute_quadrant_analysis,
+    compute_skyline,
+    detect_intervals,
+    lttb_indices,
+    summarize_activity,
+)
 
 router = APIRouter(prefix="/api/activities", tags=["activities"])
 
@@ -68,6 +83,34 @@ class TrainerRecordRequest(BaseModel):
     activity_type: str = "indoor_trainer"
     start_time: str | None = None
     samples: list[TrainerSample]
+
+
+class IntervalEditItem(BaseModel):
+    index: int | None = None
+    type: str = "WORK"
+    label: str
+    start_sec: int
+    end_sec: int
+
+
+class IntervalsSaveRequest(BaseModel):
+    intervals: list[IntervalEditItem] | None = None
+    reset: bool = False
+
+
+class CleanActivityRequest(BaseModel):
+    fix_power_spikes: bool = False
+    max_power_w: float | None = None
+    fix_hr_spikes: bool = False
+    max_hr_bpm: int | None = None
+    ignore_parts: list[dict[str, Any]] | None = None
+    crop_start_sec: int | None = None
+    crop_end_sec: int | None = None
+
+
+class ExtractWorkoutRequest(BaseModel):
+    title: str | None = None
+    category: str = "threshold"
 
 
 def _clean_list(arr: np.ndarray, ndigits: int = 2) -> list[float | None]:
@@ -557,18 +600,19 @@ def get_activity_streams(
 
 
 @router.get("/{activity_id}/analysis")
-def get_activity_analysis(activity_id: int):
-    """Intervals.icu-style single-ride analysis package:
-    - Auto-detected WORK/RECOVERY intervals
-    - Activity MMP vs 90-day & All-time best MMP (with PR flags)
-    """
+def get_activity_analysis(
+    activity_id: int,
+    exclude_warmup_pct: float = Query(default=0.0, ge=0.0, le=0.25),
+):
+    """Intervals.icu-style comprehensive single-ride analysis package."""
     from datetime import date, timedelta
 
     db = get_db()
     with db.connect() as conn:
         row = conn.execute(
             """
-            SELECT id, parquet_file_path, ftp_snapshot, weight_snapshot, mmp_json, start_time
+            SELECT id, parquet_file_path, ftp_snapshot, weight_snapshot, mmp_json,
+                   zones_json, start_time, custom_intervals_json, ignore_parts_json
             FROM activities WHERE id = ?
             """,
             (activity_id,),
@@ -576,7 +620,9 @@ def get_activity_analysis(activity_id: int):
         if not row:
             raise HTTPException(status_code=404, detail="活动不存在")
 
+        profile = db.get_effective_profile(str(row["start_time"])[:10])
         act_mmp = json.loads(row["mmp_json"]) if row["mmp_json"] else {}
+        act_zones = json.loads(row["zones_json"]) if row["zones_json"] else {"power": [], "hr": []}
         cutoff_90 = (date.today() - timedelta(days=90)).isoformat()
         all_rows = conn.execute(
             """
@@ -609,16 +655,53 @@ def get_activity_analysis(activity_id: int):
         if str(d) in act_mmp and float(act_mmp[str(d)]) > 0 and float(act_mmp[str(d)]) >= best_other_all.get(str(d), 0.0)
     ]
 
-    intervals = []
+    intervals: list[dict[str, Any]] = []
+    is_custom_intervals = False
+    extended_metrics: dict[str, Any] = {}
+    power_histogram: list[dict[str, Any]] = []
+    hr_histogram: list[dict[str, Any]] = []
+    cumulative_hr: list[dict[str, Any]] = []
+    decoupling_detail: dict[str, Any] = {"available": False}
+    quadrant: dict[str, Any] = {"available": False}
+
+    ftp_w = float(row["ftp_snapshot"] or profile.get("ftp_w") or 250.0)
+    weight_kg = float(row["weight_snapshot"] or profile.get("weight_kg") or 68.0)
+    lthr = profile.get("lthr")
+
     p_path = Path(row["parquet_file_path"])
     if p_path.exists():
         df = pq.read_table(str(p_path)).to_pandas()
-        ftp_w = float(row["ftp_snapshot"] or 250.0)
-        weight_kg = float(row["weight_snapshot"] or 68.0)
-        intervals = detect_intervals(df, ftp_w, weight_kg)
+        if row["custom_intervals_json"]:
+            try:
+                intervals = json.loads(row["custom_intervals_json"])
+                is_custom_intervals = True
+            except Exception:
+                intervals = detect_intervals(df, ftp_w, weight_kg)
+        else:
+            intervals = detect_intervals(df, ftp_w, weight_kg)
+
+        p_arr = df["power"].to_numpy(dtype=np.float64) if "power" in df.columns else np.array([])
+        h_arr = df["heart_rate"].to_numpy(dtype=np.float64) if "heart_rate" in df.columns else np.array([])
+        c_arr = df["cadence"].to_numpy(dtype=np.float64) if "cadence" in df.columns else np.array([])
+
+        extended_metrics = compute_extended_metrics(df, ftp_w, lthr, act_zones)
+        power_histogram = compute_power_histogram(p_arr, ftp_w, bin_size=10)
+        hr_histogram = compute_hr_histogram(h_arr, lthr, bin_size=5)
+        cumulative_hr = compute_cumulative_hr(h_arr)
+        decoupling_detail = compute_decoupling_detail(p_arr, h_arr, exclude_warmup_pct=exclude_warmup_pct)
+        quadrant = compute_quadrant_analysis(p_arr, c_arr, ftp_w)
 
     return {
         "intervals": intervals,
+        "is_custom_intervals": is_custom_intervals,
+        "best_interval_chips": compute_best_interval_chips(intervals),
+        "extended_metrics": extended_metrics,
+        "power_histogram": power_histogram,
+        "hr_histogram": hr_histogram,
+        "cumulative_hr": cumulative_hr,
+        "decoupling_detail": decoupling_detail,
+        "quadrant": quadrant,
+        "ignore_parts": json.loads(row["ignore_parts_json"]) if row["ignore_parts_json"] else [],
         "power_curve": {
             "durations": MMP_DURATIONS,
             "activity_mmp": act_mmp,
@@ -627,6 +710,252 @@ def get_activity_analysis(activity_id: int):
             "pr_durations": pr_durations,
         },
     }
+
+
+def _recompute_interval_stats(df, items: list[IntervalEditItem], ftp_w: float, weight_kg: float) -> list[dict[str, Any]]:
+    elapsed = df["elapsed_sec"].to_numpy(dtype=np.int64)
+    p_raw = df["power"].fillna(0.0).to_numpy(dtype=np.float64) if "power" in df.columns else np.zeros(len(df))
+    hr_raw = df["heart_rate"].to_numpy(dtype=np.float64) if "heart_rate" in df.columns else np.full(len(df), np.nan)
+    cad_raw = df["cadence"].to_numpy(dtype=np.float64) if "cadence" in df.columns else np.full(len(df), np.nan)
+    dist = df["distance"].ffill().fillna(0.0).to_numpy(dtype=np.float64) if "distance" in df.columns else np.zeros(len(df))
+    alt = df["altitude"].interpolate(limit_direction="both").to_numpy(dtype=np.float64) if "altitude" in df.columns else np.full(len(df), np.nan)
+
+    out: list[dict[str, Any]] = []
+    sorted_items = sorted(items, key=lambda x: (x.start_sec, x.end_sec))
+    for idx, it in enumerate(sorted_items, start=1):
+        mask = (elapsed >= it.start_sec) & (elapsed <= it.end_sec)
+        pos = np.where(mask)[0]
+        if len(pos) < 2:
+            continue
+        s, e = int(pos[0]), int(pos[-1])
+        dur = max(1, int(elapsed[e] - elapsed[s] + 1))
+        p_seg = p_raw[s : e + 1]
+        h_seg = hr_raw[s : e + 1]
+        c_seg = cad_raw[s : e + 1]
+        avg_p = round(float(np.mean(p_seg)), 1)
+        np_p = compute_np(p_seg) or avg_p
+        pct_ftp = round((avg_p / ftp_w) * 100.0, 1) if ftp_w > 0 else 0.0
+        wkg = round(avg_p / weight_kg, 2) if weight_kg > 0 else None
+        avg_hr = int(round(float(np.nanmean(h_seg)))) if not np.all(np.isnan(h_seg)) else None
+        max_hr = int(round(float(np.nanmax(h_seg)))) if not np.all(np.isnan(h_seg)) else None
+        valid_c = c_seg[(~np.isnan(c_seg)) & (c_seg > 0)]
+        avg_cad = int(round(float(np.mean(valid_c)))) if len(valid_c) > 0 else None
+        d_m = round(float(dist[e] - dist[s]), 1)
+        elev_d = round(float(alt[e] - alt[s]), 1) if not (np.isnan(alt[e]) or np.isnan(alt[s])) else 0.0
+        out.append(
+            {
+                "index": idx,
+                "type": it.type.upper() if it.type.upper() in ("WORK", "RECOVERY") else "WORK",
+                "label": it.label.strip() or f"分段 #{idx}",
+                "start_sec": int(elapsed[s]),
+                "end_sec": int(elapsed[e]),
+                "duration_sec": dur,
+                "distance_m": d_m,
+                "elevation_delta_m": elev_d,
+                "avg_power": avg_p,
+                "normalized_power": round(np_p, 1),
+                "pct_ftp": pct_ftp,
+                "w_per_kg": wkg,
+                "avg_hr": avg_hr,
+                "max_hr": max_hr,
+                "avg_cadence": avg_cad,
+                "decoupling_pct": None,
+            }
+        )
+    return out
+
+
+@router.put("/{activity_id}/intervals")
+def save_activity_intervals(activity_id: int, payload: IntervalsSaveRequest):
+    db = get_db()
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT parquet_file_path, ftp_snapshot, weight_snapshot FROM activities WHERE id = ?",
+            (activity_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="活动不存在")
+        if payload.reset:
+            conn.execute("UPDATE activities SET custom_intervals_json = NULL WHERE id = ?", (activity_id,))
+            return {"status": "reset"}
+        if not payload.intervals:
+            raise HTTPException(status_code=400, detail="请提供至少一个分段")
+
+    p_path = Path(row["parquet_file_path"])
+    if not p_path.exists():
+        raise HTTPException(status_code=404, detail="Parquet 文件不存在")
+    df = pq.read_table(str(p_path)).to_pandas()
+    rebuilt = _recompute_interval_stats(
+        df,
+        payload.intervals,
+        float(row["ftp_snapshot"] or 250.0),
+        float(row["weight_snapshot"] or 68.0),
+    )
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE activities SET custom_intervals_json = ? WHERE id = ?",
+            (json.dumps(rebuilt, ensure_ascii=False), activity_id),
+        )
+    return {"status": "ok", "count": len(rebuilt), "intervals": rebuilt}
+
+
+@router.post("/{activity_id}/clean")
+def clean_activity_endpoint(activity_id: int, payload: CleanActivityRequest):
+    """Fix power/HR spikes, ignore faulty sensor parts, or crop activity and recompute metrics."""
+    db = get_db()
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM activities WHERE id = ?",
+            (activity_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="活动不存在")
+        act = dict(row)
+
+    p_path = Path(act["parquet_file_path"])
+    if not p_path.exists():
+        raise HTTPException(status_code=404, detail="Parquet 文件不存在")
+
+    df = pq.read_table(str(p_path)).to_pandas()
+    crop_range = (
+        (payload.crop_start_sec, payload.crop_end_sec)
+        if (payload.crop_start_sec is not None and payload.crop_end_sec is not None and payload.crop_end_sec > payload.crop_start_sec)
+        else None
+    )
+    cleaned_df, stats = clean_activity_streams(
+        df,
+        fix_power_spikes=payload.fix_power_spikes,
+        max_power_w=payload.max_power_w,
+        fix_hr_spikes=payload.fix_hr_spikes,
+        max_hr_bpm=payload.max_hr_bpm,
+        ignore_parts=payload.ignore_parts,
+        crop_range=crop_range,
+    )
+    if cleaned_df.empty:
+        raise HTTPException(status_code=400, detail="清洗后数据为空，已中止")
+
+    profile = db.get_effective_profile(str(act["start_time"])[:10])
+    # Respect indoor FTP when cleaning indoor activities
+    if act.get("activity_type") in ("indoor_trainer", "virtual_ride") and profile.get("indoor_ftp_w"):
+        profile = dict(profile)
+        profile["ftp_w"] = float(profile["indoor_ftp_w"])
+
+    summary = summarize_activity(cleaned_df, profile, sport_type=act.get("sport_type") or "cycling")
+    _write_parquet(cleaned_df, p_path)
+    skyline = compute_skyline(cleaned_df["power"].to_numpy(dtype=np.float64), float(summary["ftp_snapshot"] or 250.0))
+
+    existing_ignores = json.loads(act["ignore_parts_json"]) if act.get("ignore_parts_json") else []
+    if payload.ignore_parts:
+        existing_ignores.extend(payload.ignore_parts)
+
+    with db.connect() as conn:
+        conn.execute(
+            """
+            UPDATE activities SET
+                elapsed_time_sec = ?, moving_time_sec = ?, distance_m = ?,
+                elevation_gain_m = ?, elevation_loss_m = ?, avg_speed_mps = ?, max_speed_mps = ?,
+                avg_power = ?, normalized_power = ?, max_power = ?,
+                intensity_factor = ?, tss = ?, tss_source = ?,
+                variability_index = ?, efficiency_factor = ?, aerobic_decoupling_pct = ?,
+                avg_hr = ?, max_hr = ?, avg_cadence = ?, calories_kj = ?,
+                mmp_json = ?, zones_json = ?, skyline_json = ?,
+                ignore_parts_json = ?, custom_intervals_json = NULL
+            WHERE id = ?
+            """,
+            (
+                summary["elapsed_time_sec"],
+                summary["moving_time_sec"],
+                summary["distance_m"],
+                summary["elevation_gain_m"],
+                summary["elevation_loss_m"],
+                summary["avg_speed_mps"],
+                summary["max_speed_mps"],
+                summary["avg_power"],
+                summary["normalized_power"],
+                summary["max_power"],
+                summary["intensity_factor"],
+                summary["tss"],
+                summary["tss_source"],
+                summary["variability_index"],
+                summary["efficiency_factor"],
+                summary["aerobic_decoupling_pct"],
+                summary["avg_hr"],
+                summary["max_hr"],
+                summary["avg_cadence"],
+                summary["calories_kj"],
+                json.dumps(summary["mmp"]),
+                json.dumps(summary["zones"]),
+                json.dumps(skyline),
+                json.dumps(existing_ignores, ensure_ascii=False),
+                activity_id,
+            ),
+        )
+    return {"status": "ok", "stats": stats, "summary": {"avg_power": summary["avg_power"], "max_power": summary["max_power"], "tss": summary["tss"]}}
+
+
+@router.post("/{activity_id}/extract-workout")
+def extract_workout_from_activity(activity_id: int, payload: ExtractWorkoutRequest):
+    """Reverse-extract an activity's intervals into a reusable structured workout in workouts_library."""
+    from app.engine.workout_dsl import estimate_workout_load, parse_dsl
+
+    db = get_db()
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT title, parquet_file_path, ftp_snapshot, weight_snapshot, custom_intervals_json, start_time FROM activities WHERE id = ?",
+            (activity_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="活动不存在")
+
+    ftp_w = float(row["ftp_snapshot"] or 250.0)
+    weight_kg = float(row["weight_snapshot"] or 68.0)
+    if row["custom_intervals_json"]:
+        intervals = json.loads(row["custom_intervals_json"])
+    else:
+        p_path = Path(row["parquet_file_path"])
+        if not p_path.exists():
+            raise HTTPException(status_code=404, detail="Parquet 文件不存在")
+        df = pq.read_table(str(p_path)).to_pandas()
+        intervals = detect_intervals(df, ftp_w, weight_kg)
+
+    if not intervals:
+        raise HTTPException(status_code=400, detail="该活动缺少功率分段，无法提取课表")
+
+    dsl_lines: list[str] = []
+    for iv in intervals[:24]:
+        dur = max(15, int(round(iv["duration_sec"] / 5.0) * 5))
+        pct = max(40, min(180, int(round(iv.get("pct_ftp") or 65))))
+        m, s = divmod(dur, 60)
+        t_str = f"{m}m" if s == 0 else (f"{dur}s" if m == 0 else f"{m}m{s}s")
+        cad = f" {iv['avg_cadence']}rpm" if iv.get("avg_cadence") else ""
+        dsl_lines.append(f"- {iv.get('label', 'Step')} {t_str} {pct}%{cad}")
+
+    dsl_text = "\n".join(dsl_lines)
+    profile = db.get_effective_profile(str(row["start_time"])[:10])
+    p_zones = json.loads(profile.get("power_zones_json") or "[55,75,90,105,120,150,999]")
+    steps_doc, _ = parse_dsl(dsl_text, p_zones)
+    est = estimate_workout_load(steps_doc, ftp_w)
+    title = (payload.title or f"提取自: {row['title']}").strip()
+
+    with db.connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO workouts_library (title, category, is_builtin, dsl_text, steps_json, duration_sec, estimated_np, estimated_if, estimated_tss)
+            VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                title,
+                payload.category,
+                dsl_text,
+                json.dumps(steps_doc, ensure_ascii=False),
+                est["duration_sec"],
+                est["estimated_np"],
+                est["estimated_if"],
+                est["estimated_tss"],
+            ),
+        )
+        new_id = int(cur.lastrowid)
+    return {"id": new_id, "title": title, "dsl_text": dsl_text, "estimated_tss": est["estimated_tss"]}
 
 
 @router.get("/{activity_id}/slice")

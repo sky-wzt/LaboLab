@@ -38,6 +38,7 @@ interface CompositeRouteMapProps {
   height?: number
   initialView?: MapViewport | null
   onViewportChange?: (view: MapViewport) => void
+  cursorPoint?: [number, number] | null
 }
 
 const PI = Math.PI
@@ -305,6 +306,7 @@ export function CompositeRouteMap({
   height = 580,
   initialView = null,
   onViewportChange,
+  cursorPoint = null,
 }: CompositeRouteMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
@@ -805,6 +807,37 @@ export function CompositeRouteMap({
     if (zoomOutSignal === 0) return
     mapRef.current?.zoomOut()
   }, [zoomOutSignal])
+
+  const cursorLayerRef = useRef<L.LayerGroup | null>(null)
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    if (!cursorLayerRef.current) {
+      cursorLayerRef.current = L.layerGroup().addTo(map)
+    }
+    const cl = cursorLayerRef.current
+    cl.clearLayers()
+    if (!cursorPoint) return
+    const [rawLat, rawLng] = cursorPoint
+    if (!Number.isFinite(rawLat) || !Number.isFinite(rawLng)) return
+    const pt: [number, number] = isGcjStyle(mapStyle) ? wgs84ToGcj02(rawLat, rawLng) : [rawLat, rawLng]
+    L.circleMarker(pt, {
+      radius: 11,
+      color: '#22d3ee',
+      weight: 0,
+      fillColor: '#22d3ee',
+      fillOpacity: 0.3,
+      interactive: false,
+    }).addTo(cl)
+    L.circleMarker(pt, {
+      radius: 5.5,
+      color: '#ffffff',
+      weight: 2,
+      fillColor: '#06b6d4',
+      fillOpacity: 1,
+      interactive: false,
+    }).addTo(cl)
+  }, [cursorPoint, mapStyle])
 
   // Auto invalidateSize & redraw heatmap when container resizes (e.g. fullscreen toggle)
   useEffect(() => {
