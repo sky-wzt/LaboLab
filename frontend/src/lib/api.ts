@@ -47,6 +47,7 @@ export interface ActivitySummary {
   merged_from_json?: string | null
   linked_calendar_id?: number | null
   linked_planned_tss?: number | null
+  skyline?: Array<{ pct: number; zone: number }>
 }
 
 export interface ActivityDetail extends ActivitySummary {
@@ -490,6 +491,13 @@ export const api = {
 
   deleteActivity: (id: number) =>
     request<any>(`/api/activities/${id}`, { method: 'DELETE' }),
+
+  batchActivities: (body: { ids: number[]; action: 'delete' | 'set_type'; activity_type?: string }) =>
+    request<{ status: string; affected: number }>('/api/activities/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
 
   // Calendar & Workouts
   getCalendarRange: (start: string, end: string, sportScope = 'cycling') =>

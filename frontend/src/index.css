@@ -215,15 +215,22 @@ html.theme-strava-light .bg-\[\#090b10\]\/95 {
   box-shadow: 0 6px 24px rgba(15, 23, 42, 0.10);
 }
 html.theme-strava-light .bg-\[\#141923\],
+html.theme-strava-light .bg-\[\#141a24\],
+html.theme-strava-light .bg-\[\#161c28\],
 html.theme-strava-light .bg-\[\#11151e\],
+html.theme-strava-light .bg-\[\#111622\],
 html.theme-strava-light .bg-\[\#111621\]\/90,
 html.theme-strava-light .bg-\[\#121722\],
 html.theme-strava-light .bg-\[\#161b26\],
 html.theme-strava-light .bg-slate-900,
 html.theme-strava-light .bg-slate-900\/80,
 html.theme-strava-light .bg-slate-900\/60,
-html.theme-strava-light .bg-slate-800 {
+html.theme-strava-light .bg-slate-800,
+html.theme-strava-light .bg-slate-800\/60 {
   background-color: #f3f4f6 !important;
+}
+html.theme-strava-light .bg-\[\#0b0e14\] {
+  background-color: #f4f4f6 !important;
 }
 html.theme-strava-light .hover\:bg-\[\#131924\]:hover,
 html.theme-strava-light .hover\:bg-\[\#151c2a\]:hover,

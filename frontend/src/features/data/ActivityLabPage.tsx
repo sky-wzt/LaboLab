@@ -62,10 +62,21 @@ export function ActivityLabPage() {
   const [zoneUnit, setZoneUnit] = useState<'time' | 'pct'>('time')
   const [sliceRange, setSliceRange] = useState<[number, number] | null>(null)
   const [activeIntervalIdx, setActiveIntervalIdx] = useState<number | null>(null)
-  const [activeTab, setActiveTab] = useState<'timeline' | 'power' | 'hr' | 'intervals' | 'tools'>('timeline')
+  const [activeTab, setActiveTab] = useState<'timeline' | 'power' | 'hr' | 'route' | 'data' | 'tools'>('timeline')
   const [showExtended, setShowExtended] = useState(true)
   const [excludeWarmup, setExcludeWarmup] = useState(0)
   const [hoverCoord, setHoverCoord] = useState<[number, number] | null>(null)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSliceRange(null)
+        setActiveIntervalIdx(null)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const [editOpen, setEditOpen] = useState(false)
   const [editForm, setEditForm] = useState({ name: '', feel: '', rpe: '', description: '' })
@@ -718,8 +729,8 @@ export function ActivityLabPage() {
               ['timeline', '时间线'],
               ['power', '功率'],
               ['hr', '心率'],
-              ['intervals', '间歇与数据'],
-              ['tools', '清洗与工具'],
+              ['route', '路线'],
+              ['data', '数据'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -734,6 +745,16 @@ export function ActivityLabPage() {
               {label}
             </button>
           ))}
+          <button
+            onClick={() => setActiveTab(activeTab === 'tools' ? 'timeline' : 'tools')}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              activeTab === 'tools'
+                ? 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-500/40'
+                : 'border border-slate-800 bg-[#0f131b] text-slate-400 hover:text-white'
+            }`}
+          >
+            操作
+          </button>
           <button
             onClick={() => setShowExtended((v) => !v)}
             className={`rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
@@ -779,7 +800,7 @@ export function ActivityLabPage() {
 
       {activeTab === 'hr' && <HrDeepTab analysis={analysis} />}
 
-      {activeTab === 'intervals' && (
+      {activeTab === 'data' && (
         <EditableIntervalsPanel
           activityId={actId}
           analysis={analysis}
@@ -1088,9 +1109,9 @@ export function ActivityLabPage() {
         </div>
       </div>
 
-      {/* Bottom Row: Route Map + Auto-Detected Climbs */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-7">
+      {/* Bottom Row: Route Map + Auto-Detected Climbs (visible in timeline & expanded in route tab) */}
+      <div className={activeTab === 'timeline' || activeTab === 'route' ? 'grid grid-cols-1 gap-4 lg:grid-cols-12' : 'hidden'}>
+        <div className={`rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 ${activeTab === 'route' ? 'lg:col-span-8' : 'lg:col-span-7'}`}>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-white">高德城市肌理轨迹地图</span>
             <div className="flex items-center gap-1 text-[10px]">
@@ -1131,8 +1152,8 @@ export function ActivityLabPage() {
                 selectedId={detail.id}
                 cursorPoint={hoverCoord}
                 fitAllRoutes
-                compact
-                height={272}
+                compact={activeTab !== 'route'}
+                height={activeTab === 'route' ? 460 : 272}
               />
             </div>
           ) : (
@@ -1142,7 +1163,7 @@ export function ActivityLabPage() {
           )}
         </div>
 
-        <div className="rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 lg:col-span-5">
+        <div className={`rounded-xl border border-slate-800/80 bg-[#0f131b] p-4 ${activeTab === 'route' ? 'lg:col-span-4' : 'lg:col-span-5'}`}>
           <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-white">
             <Mountain className="h-4 w-4 text-emerald-400" /> 自动识别爬坡段 ({detail.climbs.length})
           </div>

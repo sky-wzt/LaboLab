@@ -153,6 +153,36 @@ def _detect_overlaps(activities: list[dict[str, Any]], window_min: int = 10) -> 
     return overlaps
 
 
+class BatchActivityRequest(BaseModel):
+    ids: list[int]
+    action: str  # delete | set_type
+    activity_type: str | None = None
+
+
+@router.post("/batch")
+def batch_activities(payload: BatchActivityRequest):
+    """Bulk actions for Intervals.icu-style multi-select activity table."""
+    if not payload.ids:
+        return {"status": "ok", "affected": 0}
+    db = get_db()
+    placeholders = ",".join("?" for _ in payload.ids)
+    with db.connect() as conn:
+        if payload.action == "delete":
+            cur = conn.execute(
+                f"UPDATE activities SET record_status = 'deleted' WHERE id IN ({placeholders})",
+                payload.ids,
+            )
+            return {"status": "ok", "action": "delete", "affected": cur.rowcount}
+        if payload.action == "set_type" and payload.activity_type:
+            sport = "cycling" if payload.activity_type in CYCLING_SUBTYPES else payload.activity_type
+            cur = conn.execute(
+                f"UPDATE activities SET sport_type = ?, activity_type = ? WHERE id IN ({placeholders})",
+                [sport, payload.activity_type, *payload.ids],
+            )
+            return {"status": "ok", "action": "set_type", "affected": cur.rowcount}
+    raise HTTPException(status_code=400, detail="不支持的批量操作或缺少参数")
+
+
 @router.post("/upload")
 async def upload_activities(
     files: list[UploadFile] = File(...),
@@ -256,6 +286,14 @@ def list_activities(
     items = []
     for r in rows:
         d = dict(r)
+        sky: list[dict[str, Any]] = []
+        if d.get("skyline_json"):
+            try:
+                sky = json.loads(d["skyline_json"])
+            except Exception:
+                sky = []
+        d["skyline"] = sky
+        d.pop("skyline_json", None)
         d.pop("simplified_polyline", None)
         d.pop("mmp_json", None)
         d.pop("zones_json", None)
